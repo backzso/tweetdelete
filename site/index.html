@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Bulk Delete Your Tweets</title>
+<meta name="description" content="Bulk delete your X (Twitter) tweets, replies and retweets for free, without a password, right in your own browser.">
+<meta property="og:title" content="Bulk Delete Your Tweets">
+<meta property="og:description" content="Free, no password, nothing to install. The code is open: read it, then run it.">
+<style>
+  :root {
+    --bg: #fafaf9; --surface: #ffffff; --text: #1c1917; --muted: #57534e;
+    --border: #e7e5e4; --accent: #0f766e; --accent-ink: #ffffff;
+    --warn-bg: #fef3c7; --warn-border: #f59e0b; --warn-text: #78350f;
+    --code-bg: #f5f5f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0a09; --surface: #1c1917; --text: #f5f5f4; --muted: #a8a29e;
+      --border: #292524; --accent: #2dd4bf; --accent-ink: #042f2e;
+      --warn-bg: #2a1d05; --warn-border: #b45309; --warn-text: #fde68a;
+      --code-bg: #141210;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 16px 80px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.25rem; margin: 48px 0 12px; }
+  h3 { font-size: 1.05rem; margin: 24px 0 8px; }
+  p, li { color: var(--text); }
+  .lead { font-size: 1.15rem; color: var(--muted); margin: 0 0 24px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0 0 32px; list-style: none; }
+  .pills li {
+    border: 1px solid var(--border); background: var(--surface); border-radius: 999px;
+    padding: 4px 12px; font-size: 0.9rem; color: var(--muted);
+  }
+  .callout {
+    background: var(--warn-bg); border-left: 4px solid var(--warn-border); color: var(--warn-text);
+    padding: 14px 16px; border-radius: 6px; margin: 16px 0;
+  }
+  .callout p { margin: 0; color: inherit; }
+  .callout p + p { margin-top: 8px; }
+  ol, ul { padding-left: 1.4em; }
+  li { margin: 6px 0; }
+  code, kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em;
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px;
+  }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 4px 20px 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 12px; }
+  button, .btn {
+    font: inherit; font-size: 0.95rem; font-weight: 600; cursor: pointer; text-decoration: none;
+    border-radius: 8px; padding: 10px 16px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text);
+  }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button:focus-visible, .btn:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; overflow: auto; max-height: 480px; margin: 0;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre;
+  }
+  details { border-top: 1px solid var(--border); padding: 12px 0; }
+  details:last-child { border-bottom: 1px solid var(--border); }
+  summary { cursor: pointer; font-weight: 600; }
+  details p { margin: 8px 0 0; color: var(--muted); }
+  footer { margin-top: 56px; font-size: 0.9rem; color: var(--muted); }
+  .status { font-size: 0.9rem; color: var(--muted); align-self: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bulk delete your tweets</h1>
+  <p class="lead">Delete the tweets, replies and retweets on your X (Twitter) account in bulk, right in your own browser, with a few minutes of setup.</p>
+  <ul class="pills">
+    <li>Free</li>
+    <li>No password</li>
+    <li>Nothing to install</li>
+    <li>No data leaves your browser</li>
+    <li>Open source</li>
+  </ul>
+
+  <div class="callout">
+    <p><strong>Deleting can't be undone.</strong> Before you start, download your archive: X → Settings → Your account → <em>Download an archive of your data</em>. It gives you a backup, and you need it to delete all of your old tweets.</p>
+  </div>
+
+  <h2>What does this code do?</h2>
+  <p>In the x.com tab you're already logged in to, it sends the same "delete post" and "undo repost" requests X's own site uses, one after another, on your behalf. It's the same as deleting by hand, just automatic.</p>
+  <ul>
+    <li>It never asks for your password and stores nothing.</li>
+    <li>The code contains no address other than <code>x.com</code>. Your data never goes to another server.</li>
+    <li>It only works on your own account and can't touch anyone else's posts.</li>
+  </ul>
+  <div class="callout">
+    <p><strong>Pasting code into the console is also a trick scammers use.</strong> So don't trust anyone blindly, including this page. The full code is below. Read it if you can; if you can't, show it to someone who can.</p>
+  </div>
+
+  <h2>How to use it</h2>
+  <div class="card">
+    <h3>1. Get ready</h3>
+    <ol>
+      <li>On a computer (Chrome, Edge, Firefox or Brave), log in to <strong>x.com</strong>. It doesn't work on a phone.</li>
+      <li>Go to your profile and open the tab you want to clean: <strong>Posts</strong>, <strong>Replies</strong> or <strong>Reposts</strong>.</li>
+      <li>Open the console: <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>J</kbd> on macOS, <kbd>F12</kbd> → <em>Console</em> tab on Windows/Linux.</li>
+    </ol>
+    <h3>2. Run it</h3>
+    <ol start="4">
+      <li>Press the <strong>Copy code</strong> button below, paste it into the console and press <kbd>Enter</kbd>.<br>
+        The first time, Chrome may block pasting and ask you to type <code>allow pasting</code>. Type it, press Enter, then paste the code again.</li>
+      <li>Pick a mode in the dialog that opens:
+        <ul>
+          <li><strong>Cancel → Timeline mode.</strong> Deletes everything on the open tab. It starts right away, but X only shows a limited number of tweets at a time, so when it finishes, refresh the page (<kbd>F5</kbd>) and run it again. Repeat until the tab is empty.</li>
+          <li><strong>OK → Archive mode.</strong> You pick the <code>data/tweets.js</code> file from the archive you downloaded, and <em>every</em> tweet in it is deleted, including ones from years ago. This is the only way to clean up completely.</li>
+        </ul>
+      </li>
+      <li>Next it asks for a <strong>like filter</strong> (in archive mode, after you pick the file):
+        <ul>
+          <li><strong>Enter a number</strong>, for example 5: only your tweets and replies with fewer than 5 likes are deleted, and those with 5 or more stay. Retweets are left alone.</li>
+          <li><strong>Leave it empty</strong>: no filter, everything is deleted.</li>
+          <li><strong>Cancel</strong>: it stops without deleting anything.</li>
+        </ul>
+      </li>
+      <li>Leave the tab open. You'll see the progress in the console.<br>
+        If it will take a while, move the x.com tab into its own window and keep that window <strong>visible on screen</strong>. Browsers slow down minimized or background tabs, and deleting nearly stops.<br>
+        Deleted tweets are faded on the page; X keeps showing them until you refresh. When a run ends, the console lists what is still on the page and why.</li>
+    </ol>
+    <h3>To stop</h3>
+    <p>Type <code>STOP_DELETE = true</code> in the console and press Enter.</p>
+  </div>
+
+  <h2>The code</h2>
+  <div class="toolbar">
+    <button class="primary" id="copy" type="button">Copy code</button>
+    <a class="btn" href="delete-tweets.js" download="delete-tweets.js">Download as a file</a>
+    <span class="status" id="status" role="status" aria-live="polite"></span>
+  </div>
+  <pre id="code" tabindex="0" aria-label="Full code of the script">Loading the code… If it doesn't show up, open <a href="delete-tweets.js">delete-tweets.js</a>.</pre>
+
+  <h2>Good to know</h2>
+  <details>
+    <summary>Why is it so slow? Is it stuck?</summary>
+    <p>It isn't stuck. X allows about 200 deletions per account every 15 minutes. That limit can't be bypassed, and the same limit applies when you delete by hand. The code spreads those 200 deletions evenly over the 15 minutes, so it waits a few seconds between tweets. That way your account doesn't look like a bot. About 800 tweets get deleted per hour: 10,000 tweets take half a day, 40,000 take close to two days. Just leave the tab open and visible on screen.</p>
+  </details>
+  <details>
+    <summary>Does deleting erase everything?</summary>
+    <p>No. It removes posts from your public profile, but it can't delete screenshots people already took, copies on archive sites, or data third parties collected. X may also keep deleted content in its own systems for a while. So this tool reduces what's visible; it doesn't erase the past.</p>
+  </details>
+  <details>
+    <summary>Can I delete only tweets with few likes?</summary>
+    <p>Yes. When it runs, the code asks for a like threshold. For example, enter 5 and your tweets and replies with 0 to 4 likes are deleted, while those with 5 or more stay. With the filter on, retweets are left alone; to remove them, run it without a filter on the <strong>Reposts</strong> tab. A tweet whose like count can't be read exactly is never deleted. You'll see the first 10 decisions one by one in the console, so you can stop right away if anything looks wrong.</p>
+    <p>In archive mode, like counts are from the day you downloaded the archive. With the filter on, timeline mode may not reach very old tweets, because the tweets you keep go on taking up room on the page. For old tweets, use archive mode.</p>
+  </details>
+  <details>
+    <summary>Does it work if my X isn't in English?</summary>
+    <p>Yes. The code doesn't read tweets from on-screen text but from the data X's page keeps for each tweet (tweet id, the author's account id, like count). None of that changes with the interface language.</p>
+  </details>
+  <details>
+    <summary>Does it delete likes, DMs or bookmarks?</summary>
+    <p>No. This code only deletes tweets, replies and retweets. Tweets you liked and your messages need to be cleaned up separately, by hand.</p>
+  </details>
+  <details>
+    <summary>Will my account get suspended?</summary>
+    <p>The code uses X's own delete requests and respects the limits, so it looks like normal use. Still, it's your responsibility, and there is no guarantee.</p>
+  </details>
+  <details>
+    <summary>I get a "404" or "403" error</summary>
+    <p>X changes its internals from time to time. The comment at the top of the code explains how to find the two values you need to fill in when that happens.</p>
+  </details>
+
+  <footer>
+    <p>This page uses no cookies, no analytics and no outside resources. Nobody tracks your visit.</p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var pre = document.getElementById('code');
+    var status = document.getElementById('status');
+    var source = null;
+
+    fetch('delete-tweets.js', { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (t) { source = t; pre.textContent = t; })
+      .catch(function () { /* keep the fallback link in the <pre> */ });
+
+    function copyFallback(text) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      return ok;
+    }
+
+    document.getElementById('copy').addEventListener('click', function () {
+      if (!source) { status.textContent = 'The code has not loaded yet.'; return; }
+      var done = function () { status.textContent = 'Copied. Now paste it into the console on x.com.'; };
+      var fail = function () { status.textContent = 'Could not copy. Select the code and copy it by hand.'; };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(source).then(done, function () { copyFallback(source) ? done() : fail(); });
+      } else {
+        copyFallback(source) ? done() : fail();
+      }
+    });
+  })();
+</script>
+</body>
+</html>

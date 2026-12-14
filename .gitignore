@@ -9,3 +9,6 @@ Thumbs.db
 tweets.js
 data/
 *.zip
+
+# Test dependencies (npm install)
+node_modules/

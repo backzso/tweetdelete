@@ -1,0 +1,11 @@
+{
+  "name": "tweetdelete",
+  "private": true,
+  "description": "Development-only test setup. The scripts themselves need no install: paste them into the browser console.",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

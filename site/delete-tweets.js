@@ -1,0 +1,577 @@
+/**
+ * ============================================================================
+ *  X (Twitter) BULK DELETE SCRIPT
+ *  Deletes your tweets + replies (mentions) + retweets.
+ * ============================================================================
+ *
+ *  Runs in the browser console and calls X's internal GraphQL API using your
+ *  existing session, so it is far faster than clicking through the UI. It works
+ *  only on your own account and cannot touch anyone else's posts.
+ *
+ *  HOW TO USE:
+ *  1. Log in to x.com in your browser.
+ *  2. Open your profile and pick the tab you want to clean:
+ *     Posts (your tweets), Replies (your replies) or Reposts (your retweets).
+ *  3. Open DevTools (Cmd+Option+J on macOS / F12 -> Console).
+ *     Note: the first time you paste code, Chrome may ask you to type
+ *     "allow pasting": type it and press Enter.
+ *  4. Copy the ENTIRE contents of this file, paste it into the console, Enter.
+ *  5. In the dialog that appears:
+ *     - "Cancel" = TIMELINE MODE: scrolls the current tab and deletes everything on it.
+ *     - "OK"     = ARCHIVE MODE: you pick your archive's tweets.js file and
+ *                  EVERY tweet in it is deleted (old tweets included, complete).
+ *  6. Next it asks for a LIKE FILTER (in archive mode, after you pick the file):
+ *     - a number, e.g. 5: only your tweets and replies with fewer than 5 likes are
+ *       deleted. Tweets with 5 or more likes stay, and retweets are left alone.
+ *     - empty: no filter, everything is deleted as described above.
+ *     - Cancel: stop without deleting anything.
+ *
+ *  To stop early, type this in the console:  STOP_DELETE = true
+ *
+ *  ARCHIVE MODE (recommended for a full wipe):
+ *  X -> Settings -> Your account -> Download an archive of your data.
+ *  Preparing the archive can take a few hours. Once ready, download and unzip
+ *  it, then select the data/tweets.js file when this script asks for it.
+ *
+ *  Rate limits are enforced server-side per account and cannot be bypassed.
+ *  When the limit is hit the script reads X's x-rate-limit-reset header and
+ *  waits exactly until the window resets, then resumes automatically.
+ *
+ *  If the internal API returns 404/403, you may need to fill in the two values
+ *  below. Get them from DevTools -> Network -> Fetch/XHR: perform any action on
+ *  the page (e.g. like a tweet), click the request, and copy
+ *  "x-client-transaction-id" and "x-client-uuid" from the Request Headers.
+ * ============================================================================
+ */
+
+(async () => {
+  // ============================ SETTINGS ============================
+  const DELETE_DELAY_MS = 400;   // minimum wait between delete calls (ms)
+  const SMOOTH_PACING = true;    // true:  spread deletes evenly across the window so you never see a 429
+                                 //        (same total speed, looks less like a bot)
+                                 // false: delete at full speed, then wait for the window to reset
+  const SCROLL_DELAY_MS = 1500;  // wait at the end of the list for X to load more tweets (ms)
+  const MAX_IDLE_SCROLLS = 12;   // stop after this many scrolls with no new tweets
+  const X_CLIENT_TRANSACTION_ID = ''; // fill in only if you get 404/403 (see note above)
+  const X_CLIENT_UUID = '';           // fill in only if you get 404/403
+  // =================================================================
+
+  // ============================ MESSAGES ============================
+  // Everything the script says, in one place.
+  const say = {
+    notOnX: 'Run this script on x.com.',
+    noSession: 'No session found (ct0 cookie missing). Make sure you are logged in to x.com.',
+    networkError: (n) => `Network error (attempt ${n}), waiting ${10 * n}s...`,
+    rateLimited: (min, until) => `⏳ Rate limit reached. Waiting ~${min} min (until ${until})...`,
+    fewLeft: (n) => `⚠️ ${n} deletions left in this window.`,
+    fatal: (op, status, details) =>
+      `❌ ${op} returned ${status}. Fill in X_CLIENT_TRANSACTION_ID and X_CLIENT_UUID as described ` +
+      `in the header comment, then retry. Details: ${details}`,
+    failed: (op, status, details) => `${op} failed (HTTP ${status}): ${details}`,
+    likeQuestion:
+      'Like filter\n\n' +
+      'Delete only tweets with fewer than how many likes?\n' +
+      'Example: 5 deletes tweets with 0 to 4 likes and keeps those with 5 or more.\n' +
+      'Retweets are left alone when the filter is on.\n\n' +
+      'Leave empty and press OK to delete everything.\n' +
+      'Cancel: stop without deleting anything.',
+    notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
+    zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
+    unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
+    decision: (likes, deleting, url) =>
+      `${deleting ? '🗑️' : '💚'} ${likes} likes, ${deleting ? 'deleting' : 'keeping'} ${url}`,
+    stats: (s) =>
+      `📊 Deleted: ${s.deleted} | Unretweeted: ${s.unretweeted} | ` +
+      `Already gone: ${s.alreadyGone} | Failed: ${s.failed}`,
+    statsFilter: (min, s) => ` | Kept (${min}+ likes): ${s.kept} | Retweets left alone: ${s.skippedRetweets}`,
+    statsUnreadable: (n) => ` | Like count unreadable (kept): ${n}`,
+    pickArchive: '📂 Select your archive\'s data/tweets.js file...',
+    noFile: 'No file selected, cancelled.',
+    badFile: 'Unexpected file format (make sure you picked tweets.js).',
+    parseError: (details) => `Could not parse the file: ${details}`,
+    cancelled: 'Cancelled. Nothing was deleted.',
+    archiveAll: (total) => `🗑️ Found ${total} entries in the archive. Starting deletion...`,
+    archiveFiltered: (total, count, min, s) =>
+      `🗑️ Found ${total} entries: ${count} with fewer than ${min} likes will be deleted, ` +
+      `${s.kept} kept, ${s.skippedRetweets} retweets left alone` +
+      (s.unreadable ? `, ${s.unreadable} without a like count kept` : '') +
+      '. Like counts are from the day you downloaded the archive. Starting deletion...',
+    howToStop: 'To stop: STOP_DELETE = true',
+    stopped: '⏹️ Stopped.',
+    progress: (done, total) => `... ${done}/${total} processed`,
+    archiveDone: '✅ Archive mode finished.',
+    openOwnProfile: 'Open your own profile (Posts, Replies or Reposts tab) and run the script there.',
+    otherProfile: (handle, loggedIn) =>
+      `This is @${handle}'s profile, but you are logged in as @${loggedIn}.\n` +
+      'Open your own profile and run the script there.',
+    notOwnProfile: (handle) =>
+      `This doesn't look like your own profile: there is no "Edit profile" button on @${handle}.\n` +
+      'Open your own profile and run the script there.',
+    noTwid:
+      'Could not tell which account is logged in (the twid cookie is missing).\n' +
+      'Log in to x.com again and retry.',
+    startAll: (handle) => `👤 Account: @${handle}. Every tweet, reply and retweet on this tab will be deleted.`,
+    startFiltered: (handle, min) =>
+      `👤 Account: @${handle}. Your tweets and replies on this tab with fewer than ${min} likes ` +
+      'will be deleted. Retweets are left alone.',
+    unreadablePage:
+      '⚠️ There are tweets on the page, but none of them could be read, so nothing is deleted. ' +
+      'X may have changed its page layout and the script needs an update.',
+    noneYours:
+      '⚠️ None of the tweets read on this tab are yours or your retweets, so nothing was deleted. ' +
+      'If this is your own profile, X may have changed its page data and the script needs an update.',
+    tabDone: '✅ Processed everything on this tab.',
+    pageSummary: (c, min) => '🔎 Still on this page: ' + [
+      c.deleted && `deleted (gone after F5): ${c.deleted}`,
+      c.kept && `kept (${min}+ likes): ${c.kept}`,
+      c.unreadableLikes && `kept, like count unreadable: ${c.unreadableLikes}`,
+      c.retweets && `retweets left alone: ${c.retweets}`,
+      c.others && `other accounts' tweets: ${c.others}`,
+      c.pending && `not deleted yet (run again): ${c.pending}`,
+      c.unreadable && `could not be read: ${c.unreadable}`,
+    ].filter(Boolean).join(' | '),
+    hintAll:
+      '💡 Refresh the page (F5) and run the script again: the timeline only loads a limited ' +
+      'number of tweets at a time. Repeat until the tab is empty, then do the same on your other ' +
+      'tabs (Posts / Replies / Reposts). If old tweets never appear, use ARCHIVE MODE instead.',
+    hintFiltered:
+      '💡 Refresh the page (F5) and run the script again until nothing more gets deleted. The tweets ' +
+      'you keep stay on the page and take up the room X loads, so very old tweets may never show up ' +
+      'here. For those, use ARCHIVE MODE.',
+    chooseMode:
+      'Delete using ARCHIVE MODE?\n\n' +
+      'OK     = Archive mode: pick your tweets.js file, ALL tweets are deleted (complete).\n' +
+      'Cancel = Timeline mode: delete everything on the current tab.',
+  };
+
+  window.STOP_DELETE = false;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const getCookie = (name) =>
+    document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'))?.[2];
+
+  if (!location.hostname.endsWith('x.com') && !location.hostname.endsWith('twitter.com')) {
+    alert(say.notOnX);
+    return;
+  }
+
+  const csrf = getCookie('ct0');
+  if (!csrf) {
+    alert(say.noSession);
+    return;
+  }
+
+  // Public, hardcoded bearer token of X's own web client.
+  const HEADERS = {
+    authorization:
+      'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
+    'x-csrf-token': csrf,
+    'content-type': 'application/json',
+    'x-twitter-auth-type': 'OAuth2Session',
+    'x-twitter-active-user': 'yes',
+  };
+  if (X_CLIENT_TRANSACTION_ID) HEADERS['x-client-transaction-id'] = X_CLIENT_TRANSACTION_ID;
+  if (X_CLIENT_UUID) HEADERS['x-client-uuid'] = X_CLIENT_UUID;
+
+  const stats = {
+    deleted: 0, unretweeted: 0, alreadyGone: 0, failed: 0,
+    kept: 0, skippedRetweets: 0, unreadable: 0, // like filter only
+  };
+  let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
+  let minLikes = null; // like filter: delete only tweets with fewer likes than this (null = no filter)
+
+  async function gqlPost(queryId, opName, variables) {
+    let netErrors = 0;
+    let csrfRetries = 0;
+    while (true) {
+      if (window.STOP_DELETE) return { stopped: true };
+      // X rotates the ct0 cookie during long sessions; always send the current one.
+      HEADERS['x-csrf-token'] = getCookie('ct0') ?? HEADERS['x-csrf-token'];
+      let res;
+      try {
+        res = await fetch(`https://x.com/i/api/graphql/${queryId}/${opName}`, {
+          method: 'POST',
+          headers: HEADERS,
+          credentials: 'include',
+          body: JSON.stringify({ variables, queryId }),
+        });
+      } catch (e) {
+        if (++netErrors > 8) return { failed: true };
+        console.warn(say.networkError(netErrors), e);
+        await sleep(10000 * netErrors);
+        continue;
+      }
+
+      const remaining = res.headers.get('x-rate-limit-remaining');
+
+      if (res.status === 429) {
+        // Wait until the exact reset time X reports, instead of guessing.
+        const reset = Number(res.headers.get('x-rate-limit-reset'));
+        let waitMs = reset ? reset * 1000 - Date.now() + 5000 : 15 * 60 * 1000;
+        waitMs = Math.min(Math.max(waitMs, 5000), 16 * 60 * 1000);
+        const until = new Date(Date.now() + waitMs).toLocaleTimeString();
+        console.log(say.rateLimited(Math.ceil(waitMs / 60000), until));
+        await sleep(waitMs);
+        continue;
+      }
+
+      if (remaining !== null && Number(remaining) <= 5 && Number(remaining) % 5 === 0) {
+        console.log(say.fewLeft(remaining));
+      }
+
+      // Spread remaining deletions evenly across the window so a 429 never happens.
+      if (SMOOTH_PACING && remaining !== null) {
+        const rem = Number(remaining);
+        const reset = Number(res.headers.get('x-rate-limit-reset'));
+        const msLeft = reset ? reset * 1000 - Date.now() : 0;
+        adaptiveDelay = msLeft > 0 && rem >= 0
+          ? Math.min(Math.max(DELETE_DELAY_MS, msLeft / (rem + 1)), 90000)
+          : DELETE_DELAY_MS;
+      }
+
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && !body.errors) return { ok: true };
+
+      const msg = JSON.stringify(body.errors ?? body);
+      // Already deleted / no longer exists -> treat as success.
+      if (/not found|no status found|already|deleted/i.test(msg)) return { gone: true };
+      // 353 = csrf cookie/header mismatch (the cookie just rotated). Retry with the fresh cookie.
+      if (msg.includes('"code":353') && ++csrfRetries <= 3) { await sleep(3000); continue; }
+      if (res.status === 404 || res.status === 403) {
+        console.error(say.fatal(opName, res.status, msg));
+        return { fatal: true };
+      }
+      console.warn(say.failed(opName, res.status, msg));
+      return { failed: true };
+    }
+  }
+
+  const deleteTweet = (id) =>
+    gqlPost('VaenaVgh5q5ih7kvyVjgtg', 'DeleteTweet', { tweet_id: id, dark_request: false });
+  const deleteRetweet = (id) =>
+    gqlPost('iQtK4dl5hBmXewYZuEOKVw', 'DeleteRetweet', { source_tweet_id: id, dark_request: false });
+
+  // ============================ LIKE FILTER ============================
+  // Asks for the like threshold. Returns a number (delete tweets with fewer likes than that),
+  // null (no filter: delete everything) or undefined (cancelled: delete nothing).
+  function askMinLikes() {
+    let note = '';
+    while (true) {
+      const answer = prompt(note + say.likeQuestion, '');
+      if (answer === null) return undefined;
+      const text = answer.trim();
+      if (text === '') return null;
+      if (!/^\d+$/.test(text)) {
+        note = say.notWholeNumber(text);
+      } else if (Number(text) === 0) {
+        note = say.zeroLikes;
+      } else {
+        return Number(text);
+      }
+    }
+  }
+
+  // A like count as X stores it ("12" or 12), or null when it isn't a whole number.
+  const toCount = (raw) => (/^\d+$/.test(String(raw ?? '')) ? Number(raw) : null);
+
+  // With the filter on, the first 10 decisions are logged so you can check them while it runs.
+  let decisionsLogged = 0;
+  function logDecision(likes, deleting, id) {
+    if (decisionsLogged >= 10) return;
+    decisionsLogged++;
+    const url = `https://x.com/i/status/${id}`;
+    console.log(likes === null ? say.unreadable(url) : say.decision(likes, deleting, url));
+  }
+
+  function logStats() {
+    let line = say.stats(stats);
+    if (minLikes !== null) {
+      line += say.statsFilter(minLikes, stats);
+      if (stats.unreadable) line += say.statsUnreadable(stats.unreadable);
+    }
+    console.log(line);
+  }
+
+  // Returns false when the caller should stop the whole run (fatal error / user stop).
+  function handleResult(r, kind) {
+    if (r.ok) { kind === 'rt' ? stats.unretweeted++ : stats.deleted++; return true; }
+    if (r.gone) { stats.alreadyGone++; return true; }
+    if (r.failed) stats.failed++;
+    return !r.fatal && !r.stopped;
+  }
+
+  // ============================ ARCHIVE MODE ============================
+  async function archiveMode() {
+    console.log(say.pickArchive);
+    const file = await new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.js,.json,.txt';
+      input.onchange = () => resolve(input.files[0]);
+      input.click();
+    });
+    if (!file) { console.log(say.noFile); return; }
+
+    const text = await file.text();
+    // tweets.js is a JS assignment (window.YTD... = [...]); slice off everything before the array.
+    const jsonStart = text.indexOf('[');
+    if (jsonStart === -1) { alert(say.badFile); return; }
+    let entries;
+    try {
+      entries = JSON.parse(text.slice(jsonStart));
+    } catch (e) {
+      alert(say.parseError(e.message));
+      return;
+    }
+
+    const all = entries.map((e) => e.tweet ?? e).filter((t) => t.id_str);
+    minLikes = askMinLikes();
+    if (minLikes === undefined) { console.log(say.cancelled); return; }
+
+    let tweets = all;
+    if (minLikes === null) {
+      console.log(say.archiveAll(all.length));
+    } else {
+      tweets = all.filter((t) => {
+        // Retweets are stored as "RT @user: ..." and are left alone by the like filter.
+        if (/^RT @/.test(t.full_text ?? t.text ?? '')) { stats.skippedRetweets++; return false; }
+        const likes = toCount(t.favorite_count);
+        if (likes === null) { stats.unreadable++; return false; }
+        if (likes >= minLikes) { stats.kept++; return false; }
+        return true;
+      });
+      console.log(say.archiveFiltered(all.length, tweets.length, minLikes, stats));
+    }
+    console.log(say.howToStop);
+
+    for (let i = 0; i < tweets.length; i++) {
+      if (window.STOP_DELETE) { console.log(say.stopped); break; }
+      if (minLikes !== null) logDecision(toCount(tweets[i].favorite_count), true, tweets[i].id_str);
+      // Retweets also appear in the archive under their own id and are removed via DeleteTweet.
+      const r = await deleteTweet(tweets[i].id_str);
+      if (!handleResult(r, 'tweet')) break;
+      if ((i + 1) % 50 === 0) {
+        console.log(say.progress(i + 1, tweets.length));
+        logStats();
+      }
+      await sleep(adaptiveDelay);
+    }
+    console.log(say.archiveDone);
+    logStats();
+  }
+
+  // ============================ READING TWEETS ============================
+  // Each article on a profile tab is read into { id, mine, myRetweet, likes }:
+  //   id         the tweet to act on (for a retweet: the original tweet's id)
+  //   mine       you wrote it (a tweet or a reply)
+  //   myRetweet  you retweeted someone else's tweet
+  //   likes      like count; null = shown but unreadable; undefined = not rendered yet (older page)
+  // A tweet that can't be read yet gives null and is tried again on the next pass.
+
+  // Logged-in account's numeric id, from X's twid cookie ("u%3D123" means u=123).
+  const userIdFromCookie = () => decodeURIComponent(getCookie('twid') ?? '').match(/u=(\d+)/)?.[1] ?? null;
+
+  // Current X page: there are no data-testid markers, but X keeps each tweet's data in the React
+  // props of its article (`fields`). Ids and counts there are plain numbers, so this reads the same
+  // in every interface language. The data must belong to this article: its id has to appear in one
+  // of the article's /status/ links, otherwise the tweet is skipped.
+  function readFields(article, myUserId) {
+    const key = Object.keys(article).find((k) => k.startsWith('__reactFiber$'));
+    let fields = null;
+    for (let fiber = key ? article[key] : null, depth = 0; fiber && depth < 80; fiber = fiber.return, depth++) {
+      const candidate = fiber.memoizedProps?.fields;
+      if (candidate && typeof candidate === 'object' && candidate.engagement_metrics) {
+        fields = candidate;
+        break;
+      }
+    }
+    if (!fields) return null;
+    const id = String(fields.id ?? '');
+    if (!/^\d+$/.test(id)) return null;
+    const linked = [...article.querySelectorAll('a[href*="/status/"]')]
+      .some((a) => a.getAttribute('href').split('/')[3] === id);
+    if (!linked) return null;
+    const mine = String(fields.author_id ?? '') === myUserId;
+    return {
+      id,
+      mine,
+      myRetweet: !mine && String(fields.retweet_author_id ?? '') === myUserId,
+      likes: toCount(fields.engagement_metrics.favorite_count),
+    };
+  }
+
+  // Older X page (with data-testid markers): the permalink carrying a <time> element belongs to the
+  // article's main tweet (a quote tweet's own link comes first), and an "unretweet" button marks
+  // posts you reposted.
+  function readLegacyDom(article, myHandle) {
+    const link = article.querySelector('a[href*="/status/"] time')?.closest('a');
+    const m = link?.getAttribute('href').match(/^\/([^/]+)\/status\/(\d+)/);
+    if (!m) return null;
+    const [, author, id] = m;
+    const mine = author.toLowerCase() === myHandle;
+    // Until the action bar renders, a retweet looks like someone else's tweet; retry next pass.
+    if (!mine && !article.querySelector('[data-testid="retweet"], [data-testid="unretweet"]')) return null;
+    const likeButton = article.querySelector('[data-testid="like"], [data-testid="unlike"]');
+    return {
+      id,
+      mine,
+      myRetweet: !mine && !!article.querySelector('[data-testid="unretweet"]'),
+      likes: likeButton ? likesFromLabel(likeButton.getAttribute('aria-label')) : undefined,
+    };
+  }
+
+  // The older page has the exact like count only in the like button's label:
+  // "12 Likes. Like" -> 12, "1,234 Likes. Like" -> 1234, "Like" (no number) -> 0.
+  // Short forms such as "1.2K" or "12K" are not exact and give null, so the tweet is kept.
+  function likesFromLabel(label) {
+    const text = (label ?? '').trim();
+    if (!text) return null;
+    const [first, second = ''] = text.split(' ');
+    if (/^(?:\d+|\d{1,3}(?:[.,\u00a0\u202f]\d{3})+)$/.test(first) && !/^\d/.test(second)) {
+      return Number(first.replace(/\D/g, ''));
+    }
+    return /\d/.test(text) ? null : 0;
+  }
+
+  const readTweet = (article, me) => readFields(article, me.userId) ?? readLegacyDom(article, me.handle);
+
+  // Quoted tweets, and the original inside a retweet, are articles nested in the outer one.
+  const topLevelArticles = () => [...document.querySelectorAll('article')]
+    .filter((a) => !a.parentElement?.closest('article'));
+
+  // The script deletes through X's API, so X's page is not told and keeps showing deleted tweets
+  // until it is reloaded. Fade them, so it is clear they are done.
+  const fade = (article) => { article.style.opacity = '0.3'; };
+
+  // ============================ TIMELINE MODE ============================
+  async function timelineMode() {
+    const myHandle = location.pathname.split('/')[1]?.toLowerCase();
+    if (!myHandle || ['home', 'search', 'explore', 'notifications', 'i'].includes(myHandle)) {
+      alert(say.openOwnProfile);
+      return;
+    }
+    // Never run on someone else's profile: there the retweet markers would still match posts YOU
+    // reposted. Older X marks the sidebar's Profile link with the logged-in account; the current page
+    // has no such marker but only shows the "Edit profile" button on your own profile.
+    const loggedIn = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')
+      ?.getAttribute('href')?.split('/')[1]?.toLowerCase();
+    if (loggedIn && loggedIn !== myHandle) {
+      alert(say.otherProfile(myHandle, loggedIn));
+      return;
+    }
+    if (!loggedIn && !document.querySelector('a[href="/settings/profile"]')) {
+      alert(say.notOwnProfile(myHandle));
+      return;
+    }
+    const me = { handle: myHandle, userId: userIdFromCookie() };
+    if (!me.userId) {
+      alert(say.noTwid);
+      return;
+    }
+    minLikes = askMinLikes();
+    if (minLikes === undefined) { console.log(say.cancelled); return; }
+    console.log(minLikes === null ? say.startAll(myHandle) : say.startFiltered(myHandle, minLikes));
+    console.log(say.howToStop);
+
+    const MAX_ATTEMPTS = 3;
+    const processed = new Set(); // ids that are done (deleted, gone, not ours, or given up on)
+    const done = new Set();      // ids deleted or undone in this run (faded on the page)
+    const attempts = new Map();  // id -> failed attempts, so transient errors are retried
+    let idleScrolls = 0;
+    let actions = 0; // for progress logging
+    let passes = 0;
+    let readAny = false; // whether any tweet on this tab could be read at all
+    let sawYours = false; // whether any of them was your tweet or your retweet
+    let warned = false;
+
+    while (idleScrolls < MAX_IDLE_SCROLLS && !window.STOP_DELETE) {
+      const articles = topLevelArticles();
+      let sawNew = false;
+
+      for (const article of articles) {
+        if (window.STOP_DELETE) break;
+        const tweet = readTweet(article, me);
+        if (!tweet) continue;
+        readAny = true;
+        if (done.has(tweet.id)) fade(article); // X may have drawn it again
+        if (processed.has(tweet.id)) continue;
+        // The like filter needs the count; on the older page it appears with the action bar.
+        if (minLikes !== null && tweet.mine && tweet.likes === undefined) continue;
+        processed.add(tweet.id);
+        sawNew = true;
+
+        // Your own tweet you also retweeted counts as yours: deleting it removes the retweet too.
+        if (!tweet.mine && !tweet.myRetweet) continue; // someone else's tweet (reply context): skip
+        sawYours = true;
+        if (minLikes !== null) {
+          if (!tweet.mine) { stats.skippedRetweets++; continue; } // the like filter leaves retweets alone
+          if (tweet.likes === null || tweet.likes >= minLikes) {
+            if (tweet.likes === null) stats.unreadable++;
+            else stats.kept++;
+            logDecision(tweet.likes, false, tweet.id);
+            continue;
+          }
+          logDecision(tweet.likes, true, tweet.id);
+        }
+
+        const r = tweet.myRetweet ? await deleteRetweet(tweet.id) : await deleteTweet(tweet.id);
+        if (r.failed) {
+          const n = (attempts.get(tweet.id) ?? 0) + 1;
+          attempts.set(tweet.id, n);
+          if (n < MAX_ATTEMPTS) {
+            processed.delete(tweet.id);
+            await sleep(adaptiveDelay);
+            continue;
+          }
+        }
+        if (!handleResult(r, tweet.myRetweet ? 'rt' : 'tweet') && (r.fatal || r.stopped)) {
+          logStats();
+          return;
+        }
+        if (r.ok || r.gone) {
+          done.add(tweet.id);
+          fade(article);
+        }
+        // Log the first result right away (so you know it started), then every 10 items.
+        if (++actions === 1 || actions % 10 === 0) logStats();
+        await sleep(adaptiveDelay);
+      }
+
+      if (++passes >= 3 && !readAny && articles.length && !warned) {
+        warned = true;
+        console.warn(say.unreadablePage);
+      }
+      idleScrolls = sawNew ? 0 : idleScrolls + 1;
+      // Scroll less than one screen at a time. X's timeline is virtualized and only renders
+      // tweets near the viewport, so jumping straight to the bottom skips everything in between.
+      window.scrollBy(0, Math.round(window.innerHeight * 0.8));
+      // Only the end of the list needs X to fetch more tweets; mid-list they are already loaded
+      // and just need a moment to render.
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 100;
+      await sleep(atBottom ? SCROLL_DELAY_MS : 300);
+    }
+
+    if (readAny && !sawYours) console.warn(say.noneYours);
+    console.log(window.STOP_DELETE ? say.stopped : say.tabDone);
+    logStats();
+
+    // Say what is still on the page and why, so leftovers aren't mistaken for missed tweets.
+    const left = { deleted: 0, kept: 0, unreadableLikes: 0, retweets: 0, others: 0, pending: 0, unreadable: 0 };
+    for (const article of topLevelArticles()) {
+      const tweet = readTweet(article, me);
+      if (!tweet) left.unreadable++;
+      else if (done.has(tweet.id)) left.deleted++;
+      else if (!tweet.mine && !tweet.myRetweet) left.others++;
+      else if (minLikes !== null && !tweet.mine) left.retweets++;
+      else if (minLikes !== null && tweet.likes === null) left.unreadableLikes++;
+      else if (minLikes !== null && tweet.likes >= minLikes) left.kept++;
+      else left.pending++;
+    }
+    if (Object.values(left).some(Boolean)) console.log(say.pageSummary(left, minLikes));
+    console.log(minLikes === null ? say.hintAll : say.hintFiltered);
+  }
+
+  // ============================ START ============================
+  const useArchive = confirm(say.chooseMode);
+  if (useArchive) await archiveMode();
+  else await timelineMode();
+})();
