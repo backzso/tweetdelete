@@ -96,8 +96,9 @@
 
   // ============================ FILTERS ============================
   // What to delete. A null (or false) filter is off: with every filter off,
-  // every tweet is deleted. New archive filters are added here and get a
-  // branch in keep() below. Retweets are left alone whenever any filter is on.
+  // every tweet is deleted. Adding a new archive filter is three edits: a field
+  // here, a row in FILTER_META and a row in REASONS (both below). Retweets are
+  // left alone whenever any filter is on.
   //
   //   minLikes    number, e.g. 5: delete only tweets with fewer than 5 likes.
   //               null: no like filter (set interactively by askMinLikes()).
@@ -256,27 +257,8 @@
       `📊 Deleted: ${s.deleted} | Unretweeted: ${s.unretweeted} | ` +
       `Already gone: ${s.alreadyGone} | Failed: ${s.failed}`,
     statsDryRun: ' - dry run, no delete requests were sent',
-    statsSummary: (f, s) => {
-      const bits = [];
-      if (f.minLikes !== null) bits.push(`Kept (${f.minLikes}+ likes): ${s.kept}`);
-      else if (s.kept) bits.push(`Kept: ${s.kept}`);
-      bits.push(`Retweets left alone: ${s.skippedRetweets}`);
-      if (s.unreadable) bits.push(`Like count unreadable (kept): ${s.unreadable}`);
-      if (f.minRetweets !== null && s.keptRetweets) bits.push(`Kept (${f.minRetweets}+ retweets): ${s.keptRetweets}`);
-      if (s.unreadableRetweets) bits.push(`Retweet count unreadable (kept): ${s.unreadableRetweets}`);
-      if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
-      if (s.noTextMatch) bits.push(`No text match (kept): ${s.noTextMatch}`);
-      if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
-      if (s.noRegexMatch) bits.push(`No regex match (kept): ${s.noRegexMatch}`);
-      if (s.notReply) bits.push(`Not a reply (kept): ${s.notReply}`);
-      if (s.isReply) bits.push(`Reply (kept): ${s.isReply}`);
-      if (s.outsideRange) bits.push(`Outside date range (kept): ${s.outsideRange}`);
-      if (s.unreadableDate) bits.push(`Date unreadable (kept): ${s.unreadableDate}`);
-      if (s.noLink) bits.push(`No link (kept): ${s.noLink}`);
-      if (s.noMedia) bits.push(`No media (kept): ${s.noMedia}`);
-      if (s.notQuote) bits.push(`Not a quote (kept): ${s.notQuote}`);
-      return ' | ' + bits.join(' | ');
-    },
+    statsSummary: (f, s) =>
+      ' | ' + SUMMARY_ORDER.map((r) => REASONS[r].summary(f, s)).filter(Boolean).join(' | '),
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
     noFile: 'No file selected, cancelled.',
     badFile: 'Unexpected file format (make sure you picked tweets.js).',
@@ -284,23 +266,7 @@
     cancelled: 'Cancelled. Nothing was deleted.',
     archiveAll: (total) => `🗑️ Found ${total} entries in the archive. Starting deletion...`,
     archiveFiltered: (total, count, label, f, s) => {
-      const extras = [];
-      if (s.kept) extras.push(`${s.kept} kept`);
-      if (s.keptRetweets) extras.push(`${s.keptRetweets} with enough retweets kept`);
-      if (s.unreadableRetweets) extras.push(`${s.unreadableRetweets} without a retweet count kept`);
-      if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
-      if (s.noTextMatch) extras.push(`${s.noTextMatch} without the text kept`);
-      if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
-      if (s.noRegexMatch) extras.push(`${s.noRegexMatch} not matching the regex kept`);
-      if (s.notReply) extras.push(`${s.notReply} non-replies kept`);
-      if (s.isReply) extras.push(`${s.isReply} replies kept`);
-      if (s.outsideRange) extras.push(`${s.outsideRange} outside the date range kept`);
-      if (s.unreadableDate) extras.push(`${s.unreadableDate} without a readable date kept`);
-      if (s.noLink) extras.push(`${s.noLink} without a link kept`);
-      if (s.noMedia) extras.push(`${s.noMedia} without media kept`);
-      if (s.notQuote) extras.push(`${s.notQuote} non-quote tweets kept`);
-      if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
-      extras.push(`${s.skippedRetweets} retweets left alone`);
+      const extras = EXTRA_ORDER.map((r) => REASONS[r].extra(f, s)).filter(Boolean);
       const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
       return `🗑️ Found ${total} entries: ${count} match (${label}) and will be deleted, ` +
         `${extras.join(', ')}.${likesNote} Starting deletion...`;
@@ -361,6 +327,257 @@
       'Cancel = Timeline mode: delete everything on the current tab.',
   };
 
+  // ============================ FILTER REGISTRY ============================
+  // One row per filter drives anyFilter(), filterParts(), filterLabel() and keep().
+  // active(f):  true when the filter is on (reads FILTERS).
+  // parts(f):   human phrases shown in the proceed-confirm bullet list and the
+  //             filter label (one filter may contribute two phrases: date range).
+  // compile(f): built once per run for each ACTIVE filter; returns the per-tweet
+  //             predicate used by keep(). The compile step pre-closes over the
+  //             current filter values so the per-tweet hot path does no FILTERS
+  //             lookups and no repeated lowercasing. Returns one of REASONS' keys
+  //             when the tweet is kept, or null when it passes this filter.
+  const FILTER_META = [
+    {
+      key: 'minLikes',
+      active: (f) => f.minLikes !== null,
+      parts: (f) => [`fewer than ${f.minLikes} likes`],
+      compile: (f) => {
+        const threshold = f.minLikes;
+        return (t) => {
+          const likes = toCount(t.favorite_count);
+          if (likes === null) return 'unreadableLikes';
+          if (likes >= threshold) return 'kept';
+          return null;
+        };
+      },
+    },
+    {
+      key: 'minRetweets',
+      active: (f) => f.minRetweets !== null,
+      parts: (f) => [`fewer than ${f.minRetweets} retweets`],
+      compile: (f) => {
+        const threshold = f.minRetweets;
+        return (t) => {
+          const rts = toCount(t.retweet_count);
+          if (rts === null) return 'unreadableRetweets';
+          if (rts >= threshold) return 'keptRetweets';
+          return null;
+        };
+      },
+    },
+    {
+      key: 'hasMention',
+      active: (f) => f.hasMention === true,
+      parts: () => ['mentioning another user'],
+      compile: () => (t) => {
+        const mentions = t.entities?.user_mentions;
+        return !Array.isArray(mentions) || mentions.length === 0 ? 'noMention' : null;
+      },
+    },
+    {
+      key: 'textContains',
+      active: (f) => f.textContains !== null,
+      parts: (f) => [`containing "${f.textContains}"`],
+      compile: (f) => {
+        const needle = f.textContains.toLowerCase();
+        return (t) => ((t.full_text ?? t.text ?? '').toLowerCase().includes(needle) ? null : 'noTextMatch');
+      },
+    },
+    {
+      key: 'textExcludes',
+      active: (f) => f.textExcludes !== null,
+      parts: (f) => [`not containing "${f.textExcludes}"`],
+      compile: (f) => {
+        const needle = f.textExcludes.toLowerCase();
+        return (t) => ((t.full_text ?? t.text ?? '').toLowerCase().includes(needle) ? 'textExcluded' : null);
+      },
+    },
+    {
+      key: 'textRegex',
+      active: (f) => f.textRegex !== null,
+      parts: (f) => [`matching /${f.textRegex.source}/`],
+      compile: (f) => {
+        const re = f.textRegex;
+        return (t) => (re.test(t.full_text ?? t.text ?? '') ? null : 'noRegexMatch');
+      },
+    },
+    {
+      key: 'replyKind',
+      active: (f) => f.replyKind !== null,
+      parts: (f) => [f.replyKind === 'replies' ? 'that are replies' : 'that are not replies'],
+      compile: (f) => {
+        const want = f.replyKind;
+        return (t) => {
+          const isReply = !!t.in_reply_to_status_id_str;
+          if (want === 'replies' && !isReply) return 'notReply';
+          if (want === 'originals' && isReply) return 'isReply';
+          return null;
+        };
+      },
+    },
+    {
+      key: 'dateRange',
+      active: (f) => f.before !== null || f.after !== null,
+      parts: (f) => {
+        const p = [];
+        if (f.after !== null) p.push(`dated ${formatDate(f.after)} or later`);
+        if (f.before !== null) p.push(`dated before ${formatDate(f.before)}`);
+        return p;
+      },
+      compile: (f) => {
+        const before = f.before;
+        const after = f.after;
+        return (t) => {
+          const created = Date.parse(t.created_at ?? '');
+          if (Number.isNaN(created)) return 'unreadableDate';
+          if (before !== null && created >= before) return 'outsideRange';
+          if (after !== null && created < after) return 'outsideRange';
+          return null;
+        };
+      },
+    },
+    {
+      key: 'hasLink',
+      active: (f) => f.hasLink === true,
+      parts: () => ['with a link'],
+      compile: () => (t) => {
+        const urls = t.entities?.urls;
+        return !Array.isArray(urls) || urls.length === 0 ? 'noLink' : null;
+      },
+    },
+    {
+      key: 'hasMedia',
+      active: (f) => f.hasMedia === true,
+      parts: () => ['with media'],
+      compile: () => (t) => {
+        const media = t.extended_entities?.media ?? t.entities?.media;
+        return !Array.isArray(media) || media.length === 0 ? 'noMedia' : null;
+      },
+    },
+    {
+      key: 'isQuote',
+      active: (f) => f.isQuote === true,
+      parts: () => ['that are quote tweets'],
+      compile: () => (t) => {
+        const quote = t.is_quote_status === true || t.is_quote_status === 'true' || !!t.quoted_status_id_str;
+        return quote ? null : 'notQuote';
+      },
+    },
+  ];
+
+  // Every reason keep() can return, including the 'retweet' short-circuit. Each
+  // one maps to a stats bucket (bumped in archiveMode) and to the lines shown in
+  // the final report (statsSummary) and the pre-run summary (archiveFiltered). A
+  // null from summary or extra means "nothing to show for this reason right now".
+  const REASONS = {
+    retweet: {
+      stat: 'skippedRetweets',
+      summary: (_, s) => `Retweets left alone: ${s.skippedRetweets}`,
+      extra:   (_, s) => `${s.skippedRetweets} retweets left alone`,
+    },
+    unreadableLikes: {
+      stat: 'unreadable',
+      summary: (_, s) => (s.unreadable ? `Like count unreadable (kept): ${s.unreadable}` : null),
+      extra:   (_, s) => (s.unreadable ? `${s.unreadable} without a like count kept` : null),
+    },
+    kept: {
+      stat: 'kept',
+      // When minLikes is off the "Kept: N" line is dead (nothing bumps s.kept
+      // without a like filter), but keep the branch so the output stays stable
+      // if a future caller feeds that counter from somewhere else.
+      summary: (f, s) => (f.minLikes !== null
+        ? `Kept (${f.minLikes}+ likes): ${s.kept}`
+        : (s.kept ? `Kept: ${s.kept}` : null)),
+      extra:   (_, s) => (s.kept ? `${s.kept} kept` : null),
+    },
+    keptRetweets: {
+      stat: 'keptRetweets',
+      summary: (f, s) => (f.minRetweets !== null && s.keptRetweets
+        ? `Kept (${f.minRetweets}+ retweets): ${s.keptRetweets}`
+        : null),
+      extra:   (_, s) => (s.keptRetweets ? `${s.keptRetweets} with enough retweets kept` : null),
+    },
+    unreadableRetweets: {
+      stat: 'unreadableRetweets',
+      summary: (_, s) => (s.unreadableRetweets ? `Retweet count unreadable (kept): ${s.unreadableRetweets}` : null),
+      extra:   (_, s) => (s.unreadableRetweets ? `${s.unreadableRetweets} without a retweet count kept` : null),
+    },
+    noMention: {
+      stat: 'noMention',
+      summary: (_, s) => (s.noMention ? `No mention (kept): ${s.noMention}` : null),
+      extra:   (_, s) => (s.noMention ? `${s.noMention} without a mention kept` : null),
+    },
+    noTextMatch: {
+      stat: 'noTextMatch',
+      summary: (_, s) => (s.noTextMatch ? `No text match (kept): ${s.noTextMatch}` : null),
+      extra:   (_, s) => (s.noTextMatch ? `${s.noTextMatch} without the text kept` : null),
+    },
+    textExcluded: {
+      stat: 'textExcluded',
+      summary: (_, s) => (s.textExcluded ? `Text excluded (kept): ${s.textExcluded}` : null),
+      extra:   (_, s) => (s.textExcluded ? `${s.textExcluded} containing the excluded text kept` : null),
+    },
+    noRegexMatch: {
+      stat: 'noRegexMatch',
+      summary: (_, s) => (s.noRegexMatch ? `No regex match (kept): ${s.noRegexMatch}` : null),
+      extra:   (_, s) => (s.noRegexMatch ? `${s.noRegexMatch} not matching the regex kept` : null),
+    },
+    notReply: {
+      stat: 'notReply',
+      summary: (_, s) => (s.notReply ? `Not a reply (kept): ${s.notReply}` : null),
+      extra:   (_, s) => (s.notReply ? `${s.notReply} non-replies kept` : null),
+    },
+    isReply: {
+      stat: 'isReply',
+      summary: (_, s) => (s.isReply ? `Reply (kept): ${s.isReply}` : null),
+      extra:   (_, s) => (s.isReply ? `${s.isReply} replies kept` : null),
+    },
+    outsideRange: {
+      stat: 'outsideRange',
+      summary: (_, s) => (s.outsideRange ? `Outside date range (kept): ${s.outsideRange}` : null),
+      extra:   (_, s) => (s.outsideRange ? `${s.outsideRange} outside the date range kept` : null),
+    },
+    unreadableDate: {
+      stat: 'unreadableDate',
+      summary: (_, s) => (s.unreadableDate ? `Date unreadable (kept): ${s.unreadableDate}` : null),
+      extra:   (_, s) => (s.unreadableDate ? `${s.unreadableDate} without a readable date kept` : null),
+    },
+    noLink: {
+      stat: 'noLink',
+      summary: (_, s) => (s.noLink ? `No link (kept): ${s.noLink}` : null),
+      extra:   (_, s) => (s.noLink ? `${s.noLink} without a link kept` : null),
+    },
+    noMedia: {
+      stat: 'noMedia',
+      summary: (_, s) => (s.noMedia ? `No media (kept): ${s.noMedia}` : null),
+      extra:   (_, s) => (s.noMedia ? `${s.noMedia} without media kept` : null),
+    },
+    notQuote: {
+      stat: 'notQuote',
+      summary: (_, s) => (s.notQuote ? `Not a quote (kept): ${s.notQuote}` : null),
+      extra:   (_, s) => (s.notQuote ? `${s.notQuote} non-quote tweets kept` : null),
+    },
+  };
+
+  // Output orderings for the two filter summaries. They differ only in where
+  // 'retweet' and 'unreadableLikes' sit; keep the shared middle chunk in sync.
+  const SUMMARY_ORDER = [
+    'kept', 'retweet', 'unreadableLikes',
+    'keptRetweets', 'unreadableRetweets', 'noMention',
+    'noTextMatch', 'textExcluded', 'noRegexMatch',
+    'notReply', 'isReply', 'outsideRange', 'unreadableDate',
+    'noLink', 'noMedia', 'notQuote',
+  ];
+  const EXTRA_ORDER = [
+    'kept', 'keptRetweets', 'unreadableRetweets', 'noMention',
+    'noTextMatch', 'textExcluded', 'noRegexMatch',
+    'notReply', 'isReply', 'outsideRange', 'unreadableDate',
+    'noLink', 'noMedia', 'notQuote',
+    'unreadableLikes', 'retweet',
+  ];
+  // =================================================================
+
   window.STOP_DELETE = false;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const getCookie = (name) =>
@@ -403,34 +620,12 @@
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
-  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.minRetweets !== null
-    || FILTERS.hasMention === true
-    || FILTERS.textContains !== null || FILTERS.textExcludes !== null
-    || FILTERS.textRegex !== null
-    || FILTERS.replyKind !== null
-    || FILTERS.before !== null || FILTERS.after !== null
-    || FILTERS.hasLink === true || FILTERS.hasMedia === true || FILTERS.isQuote === true;
+  const anyFilter = () => FILTER_META.some((m) => m.active(FILTERS));
 
   // Active filter(s) as short human phrases. filterLabel joins them for one-line
   // log output; filterParts keeps them separate so the proceed-confirm can list
   // them as bullets (an "and"-joined 12-filter sentence is unreadable in a modal).
-  const filterParts = () => {
-    const parts = [];
-    if (FILTERS.minLikes !== null) parts.push(`fewer than ${FILTERS.minLikes} likes`);
-    if (FILTERS.minRetweets !== null) parts.push(`fewer than ${FILTERS.minRetweets} retweets`);
-    if (FILTERS.hasMention === true) parts.push('mentioning another user');
-    if (FILTERS.textContains !== null) parts.push(`containing "${FILTERS.textContains}"`);
-    if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
-    if (FILTERS.textRegex !== null) parts.push(`matching /${FILTERS.textRegex.source}/`);
-    if (FILTERS.replyKind === 'replies') parts.push('that are replies');
-    if (FILTERS.replyKind === 'originals') parts.push('that are not replies');
-    if (FILTERS.after !== null) parts.push(`dated ${formatDate(FILTERS.after)} or later`);
-    if (FILTERS.before !== null) parts.push(`dated before ${formatDate(FILTERS.before)}`);
-    if (FILTERS.hasLink === true) parts.push('with a link');
-    if (FILTERS.hasMedia === true) parts.push('with media');
-    if (FILTERS.isQuote === true) parts.push('that are quote tweets');
-    return parts;
-  };
+  const filterParts = () => FILTER_META.flatMap((m) => (m.active(FILTERS) ? m.parts(FILTERS) : []));
   const filterLabel = () => filterParts().join(' and ');
 
   async function gqlPost(queryId, opName, variables) {
@@ -507,91 +702,23 @@
       : gqlPost('iQtK4dl5hBmXewYZuEOKVw', 'DeleteRetweet', { source_tweet_id: id, dark_request: false });
 
   // ============================ FILTER DECISION ============================
-  // Decide whether to delete one tweet from the archive.
-  // Returns { delete: true } or { delete: false, reason }, where reason is one of
-  //   'retweet'          a retweet, left alone while any filter is on
-  //   'unreadableLikes'  like count missing or not a whole number (kept)
-  //   'kept'             like count is at or above the threshold
-  //   'keptRetweets'     retweet count is at or above the threshold
-  //   'unreadableRetweets' retweet count missing or not a whole number (kept)
-  //   'noMention'        mention filter on and the tweet mentions nobody
-  //   'noTextMatch'      text contains filter on and the text does not contain it
-  //   'textExcluded'     text excludes filter on and the text contains it
-  //   'noRegexMatch'     regex filter on and the text does not match
-  //   'notReply'         reply filter is 'replies' and the tweet is not a reply
-  //   'isReply'          reply filter is 'originals' and the tweet is a reply
-  //   'outsideRange'     date range on and the tweet is outside it
-  //   'unreadableDate'   date range on and the tweet's created_at won't parse
-  //   'noLink'           link filter on and the tweet has no url entities
-  //   'noMedia'          media filter on and the tweet has no media entities
-  //   'notQuote'         quote filter on and the tweet is not a quote tweet
-  // Precondition: the caller has already verified anyFilter() is true. In the
-  // no-filter branch archiveMode deletes every entry without calling keep().
+  // Decide whether to delete one tweet from the archive. Returns { delete: true }
+  // or { delete: false, reason }, where reason is a key in REASONS (see above).
+  // Precondition: the caller has already verified anyFilter() is true and has
+  // called compileActiveKeepers(). In the no-filter branch archiveMode deletes
+  // every entry without calling keep().
+  let activeKeepers = [];
+  const compileActiveKeepers = () => {
+    activeKeepers = FILTER_META.filter((m) => m.active(FILTERS)).map((m) => m.compile(FILTERS));
+  };
   function keep(t) {
-    const text = t.full_text ?? t.text ?? '';
     // Native retweets carry a retweeted_status object in the archive; the older text
     // heuristic ("RT @…") also matched original tweets that happened to start that way.
     if (t.retweeted_status || t.retweeted === true) return { delete: false, reason: 'retweet' };
-
-    if (FILTERS.minLikes !== null) {
-      const likes = toCount(t.favorite_count);
-      if (likes === null) return { delete: false, reason: 'unreadableLikes' };
-      if (likes >= FILTERS.minLikes) return { delete: false, reason: 'kept' };
+    for (const predicate of activeKeepers) {
+      const reason = predicate(t);
+      if (reason) return { delete: false, reason };
     }
-
-    if (FILTERS.minRetweets !== null) {
-      const rts = toCount(t.retweet_count);
-      if (rts === null) return { delete: false, reason: 'unreadableRetweets' };
-      if (rts >= FILTERS.minRetweets) return { delete: false, reason: 'keptRetweets' };
-    }
-
-    if (FILTERS.hasMention === true) {
-      const mentions = t.entities?.user_mentions;
-      if (!Array.isArray(mentions) || mentions.length === 0) return { delete: false, reason: 'noMention' };
-    }
-
-    if (FILTERS.textContains !== null || FILTERS.textExcludes !== null) {
-      const lower = text.toLowerCase();
-      if (FILTERS.textContains !== null && !lower.includes(FILTERS.textContains.toLowerCase())) {
-        return { delete: false, reason: 'noTextMatch' };
-      }
-      if (FILTERS.textExcludes !== null && lower.includes(FILTERS.textExcludes.toLowerCase())) {
-        return { delete: false, reason: 'textExcluded' };
-      }
-    }
-
-    if (FILTERS.textRegex !== null && !FILTERS.textRegex.test(text)) {
-      return { delete: false, reason: 'noRegexMatch' };
-    }
-
-    if (FILTERS.replyKind !== null) {
-      const isReply = !!t.in_reply_to_status_id_str;
-      if (FILTERS.replyKind === 'replies' && !isReply) return { delete: false, reason: 'notReply' };
-      if (FILTERS.replyKind === 'originals' && isReply) return { delete: false, reason: 'isReply' };
-    }
-
-    if (FILTERS.before !== null || FILTERS.after !== null) {
-      const created = Date.parse(t.created_at ?? '');
-      if (Number.isNaN(created)) return { delete: false, reason: 'unreadableDate' };
-      if (FILTERS.before !== null && created >= FILTERS.before) return { delete: false, reason: 'outsideRange' };
-      if (FILTERS.after !== null && created < FILTERS.after) return { delete: false, reason: 'outsideRange' };
-    }
-
-    if (FILTERS.hasLink === true) {
-      const urls = t.entities?.urls;
-      if (!Array.isArray(urls) || urls.length === 0) return { delete: false, reason: 'noLink' };
-    }
-
-    if (FILTERS.hasMedia === true) {
-      const media = t.extended_entities?.media ?? t.entities?.media;
-      if (!Array.isArray(media) || media.length === 0) return { delete: false, reason: 'noMedia' };
-    }
-
-    if (FILTERS.isQuote === true) {
-      const quote = t.is_quote_status === true || t.is_quote_status === 'true' || !!t.quoted_status_id_str;
-      if (!quote) return { delete: false, reason: 'notQuote' };
-    }
-
     return { delete: true };
   }
 
@@ -796,6 +923,11 @@
     FILTERS.hasMedia = confirm(say.hasMediaQuestion) ? true : null;
     FILTERS.isQuote = confirm(say.isQuoteQuestion) ? true : null;
 
+    // Pre-close over the chosen filter values once: the per-tweet keep() hot path
+    // then walks only the active predicates, with no FILTERS lookups or per-tweet
+    // lowercasing.
+    compileActiveKeepers();
+
     if (DRY_RUN) console.log(say.dryRunBanner);
     let tweets = all;
     if (!anyFilter()) {
@@ -805,22 +937,7 @@
       for (const t of all) {
         const d = keep(t);
         if (d.delete) { tweets.push(t); continue; }
-        if (d.reason === 'retweet') stats.skippedRetweets++;
-        else if (d.reason === 'unreadableLikes') stats.unreadable++;
-        else if (d.reason === 'kept') stats.kept++;
-        else if (d.reason === 'keptRetweets') stats.keptRetweets++;
-        else if (d.reason === 'unreadableRetweets') stats.unreadableRetweets++;
-        else if (d.reason === 'noMention') stats.noMention++;
-        else if (d.reason === 'noTextMatch') stats.noTextMatch++;
-        else if (d.reason === 'textExcluded') stats.textExcluded++;
-        else if (d.reason === 'noRegexMatch') stats.noRegexMatch++;
-        else if (d.reason === 'notReply') stats.notReply++;
-        else if (d.reason === 'isReply') stats.isReply++;
-        else if (d.reason === 'outsideRange') stats.outsideRange++;
-        else if (d.reason === 'unreadableDate') stats.unreadableDate++;
-        else if (d.reason === 'noLink') stats.noLink++;
-        else if (d.reason === 'noMedia') stats.noMedia++;
-        else if (d.reason === 'notQuote') stats.notQuote++;
+        stats[REASONS[d.reason].stat]++;
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
