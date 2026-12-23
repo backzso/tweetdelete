@@ -17,6 +17,7 @@ async function run(script, {
   cookie = DEFAULT_COOKIE,
   archive = false, // answer to the first dialog: true = archive mode, false = timeline mode
   answers = [], // answers to the like question, in order; null = Cancel
+  filterConfirms = [], // booleans, answers to any filter confirm dialog after the mode one
   file = null, // text of the tweets.js file picked in archive mode
   setup = null, // (window) => void, runs before the script
   onScroll = null, // (window) => void, runs on every scroll the script makes
@@ -39,10 +40,13 @@ async function run(script, {
   for (const pair of cookie.split('; ').filter(Boolean)) window.document.cookie = pair;
 
   const queue = [...answers];
+  const confirmQueue = [...filterConfirms];
   window.confirm = (message) => {
+    const isModeConfirm = confirms.length === 0;
     events.push('confirm');
     confirms.push(String(message));
-    return archive;
+    if (isModeConfirm) return archive;
+    return confirmQueue.length ? confirmQueue.shift() : false;
   };
   window.prompt = (message) => {
     events.push('prompt');

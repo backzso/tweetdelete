@@ -15,8 +15,21 @@ const TWEETS = [
 ];
 const UNDER_5 = ['DeleteTweet:1', 'DeleteTweet:2', 'DeleteTweet:7'];
 
-const runArchive = (script, answers) =>
-  run(script, { archive: true, file: archiveFile(TWEETS), answers });
+// Tweets built to exercise entities.user_mentions. Likes are irrelevant here (no like filter).
+const MENTIONS = [
+  { id_str: '10', full_text: 'plain tweet' },                                                        // no entities
+  { id_str: '11', full_text: '@alice hi', entities: { user_mentions: [{ screen_name: 'alice' }] } }, // one mention
+  { id_str: '12', full_text: 'empty mentions', entities: { user_mentions: [] } },                    // empty array
+  { id_str: '13', full_text: '@a @b', entities: { user_mentions: [{ screen_name: 'a' }, { screen_name: 'b' }] } },
+  { id_str: '14', full_text: 'RT @x: hi', entities: { user_mentions: [{ screen_name: 'x' }] } },     // a retweet
+  { id_str: '15', full_text: 'entities but no mentions', entities: {} },                             // field missing
+];
+const WITH_MENTION = ['DeleteTweet:11', 'DeleteTweet:13'];
+
+const runArchive = (script, answers, filterConfirms = []) =>
+  run(script, { archive: true, file: archiveFile(TWEETS), answers, filterConfirms });
+const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
+  run(script, { archive: true, file: archiveFile(tweets), answers, filterConfirms });
 
 for (const script of SCRIPTS) {
   test(`${script} archive: no filter deletes every entry`, async () => {
@@ -47,8 +60,43 @@ for (const script of SCRIPTS) {
     assert.deepEqual(r.calls, []);
   });
 
-  test(`${script} archive: like question comes after the file is chosen`, async () => {
+  test(`${script} archive: like question comes after the file is chosen, mention question after it`, async () => {
     const r = await runArchive(script, ['']);
+    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm']);
+  });
+
+  test(`${script} archive: declining the mention filter leaves behavior unchanged`, async () => {
+    const r = await runArchive(script, [''], [false]);
+    assert.deepEqual(sent(r), ['1', '2', '3', '4', '5', '6', '7'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: mention filter deletes only tweets with a non-empty user_mentions`, async () => {
+    const r = await runArchiveWith(script, MENTIONS, [''], [true]);
+    assert.deepEqual(sent(r), WITH_MENTION);
+  });
+
+  test(`${script} archive: mention filter leaves retweets alone`, async () => {
+    const r = await runArchiveWith(script, MENTIONS, [''], [true]);
+    assert.ok(!sent(r).includes('DeleteTweet:14'));
+  });
+
+  test(`${script} archive: like filter and mention filter combine (AND)`, async () => {
+    // id 2 has 4 likes and no mentions; id 11 has unknown likes (unreadable, kept by like filter);
+    // id 20 is the only tweet that satisfies both filters (under 5 likes AND mentions).
+    const both = [
+      { id_str: '2', favorite_count: '4', full_text: 'low likes, no mention' },
+      { id_str: '11', full_text: 'no like count', entities: { user_mentions: [{ screen_name: 'a' }] } },
+      { id_str: '20', favorite_count: '1', full_text: '@a hi', entities: { user_mentions: [{ screen_name: 'a' }] } },
+      { id_str: '21', favorite_count: '99', full_text: '@a many likes', entities: { user_mentions: [{ screen_name: 'a' }] } },
+      { id_str: '22', favorite_count: '0', full_text: 'RT @x: y', entities: { user_mentions: [{ screen_name: 'x' }] } },
+    ];
+    const r = await runArchiveWith(script, both, ['5'], [true]);
+    assert.deepEqual(sent(r), ['DeleteTweet:20']);
+  });
+
+  test(`${script} archive: cancel at the like question skips the mention question`, async () => {
+    const r = await runArchive(script, [null], [true]);
     assert.deepEqual(r.events, ['confirm', 'file', 'prompt']);
+    assert.deepEqual(r.calls, []);
   });
 }

@@ -20,11 +20,17 @@
  *     - "Cancel" = TIMELINE MODE: scrolls the current tab and deletes everything on it.
  *     - "OK"     = ARCHIVE MODE: you pick your archive's tweets.js file and
  *                  EVERY tweet in it is deleted (old tweets included, complete).
- *  6. Next it asks for a LIKE FILTER (in archive mode, after you pick the file):
- *     - a number, e.g. 5: only your tweets and replies with fewer than 5 likes are
- *       deleted. Tweets with 5 or more likes stay, and retweets are left alone.
- *     - empty: no filter, everything is deleted as described above.
- *     - Cancel: stop without deleting anything.
+ *  6. Next it asks for filters (in archive mode, after you pick the file):
+ *     - a LIKE FILTER:
+ *       - a number, e.g. 5: only your tweets and replies with fewer than 5 likes are
+ *         deleted. Tweets with 5 or more likes stay, and retweets are left alone.
+ *       - empty: no like filter.
+ *       - Cancel: stop without deleting anything.
+ *     - a MENTION FILTER (asked next, unless you cancelled above):
+ *       - OK: only tweets that mention another user (@handle) are deleted.
+ *       - Cancel: no mention filter.
+ *     With every filter off, every tweet in the archive is deleted. With any filter
+ *     on, retweets are left alone.
  *
  *  To stop early, type this in the console:  STOP_DELETE = true
  *
@@ -57,14 +63,20 @@
   // =================================================================
 
   // ============================ FILTERS ============================
-  // What to delete. A null (or empty) filter is off: with every filter off,
+  // What to delete. A null (or false) filter is off: with every filter off,
   // every tweet is deleted. New archive filters are added here and get a
   // branch in keep() below. Retweets are left alone whenever any filter is on.
   //
-  //   minLikes  number, e.g. 5: delete only tweets with fewer than 5 likes.
-  //             null: no like filter (set interactively by askMinLikes()).
+  //   minLikes    number, e.g. 5: delete only tweets with fewer than 5 likes.
+  //               null: no like filter (set interactively by askMinLikes()).
+  //   hasMention  true: delete only tweets that mention another user, i.e.
+  //               those with a non-empty entities.user_mentions in the archive
+  //               entry. null: no mention filter (set interactively by
+  //               askHasMention()). Archive-only; timelineMode does not read
+  //               user_mentions.
   const FILTERS = {
     minLikes: null,
+    hasMention: null,
   };
   // =================================================================
 
@@ -84,9 +96,16 @@
       'Like filter\n\n' +
       'Delete only tweets with fewer than how many likes?\n' +
       'Example: 5 deletes tweets with 0 to 4 likes and keeps those with 5 or more.\n' +
-      'Retweets are left alone when the filter is on.\n\n' +
-      'Leave empty and press OK to delete everything.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty and press OK for no like filter.\n' +
       'Cancel: stop without deleting anything.',
+    mentionQuestion:
+      'Mention filter\n\n' +
+      'Delete only tweets that mention another user (@handle)?\n' +
+      'Uses the mention list X stores in the archive, so it skips things like email addresses.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'OK: only tweets with a mention are deleted.\n' +
+      'Cancel: no mention filter.',
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -95,19 +114,31 @@
     stats: (s) =>
       `📊 Deleted: ${s.deleted} | Unretweeted: ${s.unretweeted} | ` +
       `Already gone: ${s.alreadyGone} | Failed: ${s.failed}`,
-    statsFilter: (min, s) => ` | Kept (${min}+ likes): ${s.kept} | Retweets left alone: ${s.skippedRetweets}`,
-    statsUnreadable: (n) => ` | Like count unreadable (kept): ${n}`,
+    statsSummary: (f, s) => {
+      const bits = [];
+      if (f.minLikes !== null) bits.push(`Kept (${f.minLikes}+ likes): ${s.kept}`);
+      else if (s.kept) bits.push(`Kept: ${s.kept}`);
+      bits.push(`Retweets left alone: ${s.skippedRetweets}`);
+      if (s.unreadable) bits.push(`Like count unreadable (kept): ${s.unreadable}`);
+      if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
+      return ' | ' + bits.join(' | ');
+    },
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
     noFile: 'No file selected, cancelled.',
     badFile: 'Unexpected file format (make sure you picked tweets.js).',
     parseError: (details) => `Could not parse the file: ${details}`,
     cancelled: 'Cancelled. Nothing was deleted.',
     archiveAll: (total) => `🗑️ Found ${total} entries in the archive. Starting deletion...`,
-    archiveFiltered: (total, count, min, s) =>
-      `🗑️ Found ${total} entries: ${count} with fewer than ${min} likes will be deleted, ` +
-      `${s.kept} kept, ${s.skippedRetweets} retweets left alone` +
-      (s.unreadable ? `, ${s.unreadable} without a like count kept` : '') +
-      '. Like counts are from the day you downloaded the archive. Starting deletion...',
+    archiveFiltered: (total, count, label, f, s) => {
+      const extras = [];
+      if (s.kept) extras.push(`${s.kept} kept`);
+      if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
+      if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
+      extras.push(`${s.skippedRetweets} retweets left alone`);
+      const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
+      return `🗑️ Found ${total} entries: ${count} match (${label}) and will be deleted, ` +
+        `${extras.join(', ')}.${likesNote} Starting deletion...`;
+    },
     howToStop: 'To stop: STOP_DELETE = true',
     stopped: '⏹️ Stopped.',
     progress: (done, total) => `... ${done}/${total} processed`,
@@ -186,12 +217,22 @@
 
   const stats = {
     deleted: 0, unretweeted: 0, alreadyGone: 0, failed: 0,
-    kept: 0, skippedRetweets: 0, unreadable: 0, // like filter only
+    kept: 0, skippedRetweets: 0, // filters
+    unreadable: 0, // like filter
+    noMention: 0, // mention filter
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
-  const anyFilter = () => FILTERS.minLikes !== null;
+  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true;
+
+  // Short human description of the active filter(s), for log and prompt lines.
+  const filterLabel = () => {
+    const parts = [];
+    if (FILTERS.minLikes !== null) parts.push(`fewer than ${FILTERS.minLikes} likes`);
+    if (FILTERS.hasMention === true) parts.push('mentioning another user');
+    return parts.join(' and ');
+  };
 
   async function gqlPost(queryId, opName, variables) {
     let netErrors = 0;
@@ -270,15 +311,22 @@
   //   'retweet'          a retweet, left alone while any filter is on
   //   'unreadableLikes'  like count missing or not a whole number (kept)
   //   'kept'             like count is at or above the threshold
+  //   'noMention'        mention filter on and the tweet mentions nobody
   function keep(t) {
+    if (!anyFilter()) return { delete: true };
+
     const text = t.full_text ?? t.text ?? '';
-    const isRetweet = /^RT @/.test(text);
+    if (/^RT @/.test(text)) return { delete: false, reason: 'retweet' };
 
     if (FILTERS.minLikes !== null) {
-      if (isRetweet) return { delete: false, reason: 'retweet' };
       const likes = toCount(t.favorite_count);
       if (likes === null) return { delete: false, reason: 'unreadableLikes' };
       if (likes >= FILTERS.minLikes) return { delete: false, reason: 'kept' };
+    }
+
+    if (FILTERS.hasMention === true) {
+      const mentions = t.entities?.user_mentions;
+      if (!Array.isArray(mentions) || mentions.length === 0) return { delete: false, reason: 'noMention' };
     }
 
     return { delete: true };
@@ -286,7 +334,7 @@
 
   // ============================ LIKE FILTER ============================
   // Asks for the like threshold. Returns a number (delete tweets with fewer likes than that),
-  // null (no filter: delete everything) or undefined (cancelled: delete nothing).
+  // null (no filter) or undefined (cancelled: delete nothing).
   function askMinLikes() {
     let note = '';
     while (true) {
@@ -304,6 +352,11 @@
     }
   }
 
+  // Asks whether to only delete tweets that mention another user.
+  // Returns true (filter on) or null (filter off). Confirm has no third option,
+  // so to abort the whole run, cancel the like question above.
+  const askHasMention = () => (confirm(say.mentionQuestion) ? true : null);
+
   // A like count as X stores it ("12" or 12), or null when it isn't a whole number.
   const toCount = (raw) => (/^\d+$/.test(String(raw ?? '')) ? Number(raw) : null);
 
@@ -318,10 +371,7 @@
 
   function logStats() {
     let line = say.stats(stats);
-    if (anyFilter()) {
-      line += say.statsFilter(FILTERS.minLikes, stats);
-      if (stats.unreadable) line += say.statsUnreadable(stats.unreadable);
-    }
+    if (anyFilter()) line += say.statsSummary(FILTERS, stats);
     console.log(line);
   }
 
@@ -358,9 +408,10 @@
     }
 
     const all = entries.map((e) => e.tweet ?? e).filter((t) => t.id_str);
-    const chosen = askMinLikes();
-    if (chosen === undefined) { console.log(say.cancelled); return; }
-    FILTERS.minLikes = chosen;
+    const chosenLikes = askMinLikes();
+    if (chosenLikes === undefined) { console.log(say.cancelled); return; }
+    FILTERS.minLikes = chosenLikes;
+    FILTERS.hasMention = askHasMention();
 
     let tweets = all;
     if (!anyFilter()) {
@@ -373,14 +424,15 @@
         if (d.reason === 'retweet') stats.skippedRetweets++;
         else if (d.reason === 'unreadableLikes') stats.unreadable++;
         else if (d.reason === 'kept') stats.kept++;
+        else if (d.reason === 'noMention') stats.noMention++;
       }
-      console.log(say.archiveFiltered(all.length, tweets.length, FILTERS.minLikes, stats));
+      console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
     console.log(say.howToStop);
 
     for (let i = 0; i < tweets.length; i++) {
       if (window.STOP_DELETE) { console.log(say.stopped); break; }
-      if (anyFilter()) logDecision(toCount(tweets[i].favorite_count), true, tweets[i].id_str);
+      if (FILTERS.minLikes !== null) logDecision(toCount(tweets[i].favorite_count), true, tweets[i].id_str);
       // Retweets also appear in the archive under their own id and are removed via DeleteTweet.
       const r = await deleteTweet(tweets[i].id_str);
       if (!handleResult(r, 'tweet')) break;
