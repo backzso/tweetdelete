@@ -29,6 +29,13 @@
  *     - a MENTION FILTER (asked next, unless you cancelled above):
  *       - OK: only tweets that mention another user (@handle) are deleted.
  *       - Cancel: no mention filter.
+ *     - a TEXT CONTAINS FILTER:
+ *       - some text, e.g. "linux": only tweets whose text contains "linux" (case
+ *         insensitive) are deleted.
+ *       - empty or Cancel: no text contains filter.
+ *     - a TEXT EXCLUDES FILTER:
+ *       - some text, e.g. "wedding": tweets whose text contains "wedding" are kept.
+ *       - empty or Cancel: no text excludes filter.
  *     With every filter off, every tweet in the archive is deleted. With any filter
  *     on, retweets are left alone.
  *
@@ -80,9 +87,16 @@
   //               entry. null: no mention filter (set interactively by
   //               askHasMention()). Archive-only; timelineMode does not read
   //               user_mentions.
+  //   textContains  string: delete only tweets whose full_text contains this
+  //                 substring (case insensitive). null: no filter.
+  //                 Archive-only; the current page does not expose tweet text.
+  //   textExcludes  string: keep tweets whose full_text contains this substring
+  //                 (case insensitive). null: no filter. Archive-only.
   const FILTERS = {
     minLikes: null,
     hasMention: null,
+    textContains: null,
+    textExcludes: null,
   };
   // =================================================================
 
@@ -112,6 +126,18 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'OK: only tweets with a mention are deleted.\n' +
       'Cancel: no mention filter.',
+    textContainsQuestion:
+      'Text contains filter\n\n' +
+      'Delete only tweets whose text contains this (case insensitive).\n' +
+      'Example: "linux" deletes tweets containing linux, Linux or LINUX.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no text contains filter.',
+    textExcludesQuestion:
+      'Text excludes filter\n\n' +
+      'Keep tweets whose text contains this (case insensitive).\n' +
+      'Example: "wedding" leaves tweets containing wedding, Wedding or WEDDING alone.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no text excludes filter.',
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -129,6 +155,8 @@
       bits.push(`Retweets left alone: ${s.skippedRetweets}`);
       if (s.unreadable) bits.push(`Like count unreadable (kept): ${s.unreadable}`);
       if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
+      if (s.noTextMatch) bits.push(`No text match (kept): ${s.noTextMatch}`);
+      if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
       return ' | ' + bits.join(' | ');
     },
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
@@ -141,6 +169,8 @@
       const extras = [];
       if (s.kept) extras.push(`${s.kept} kept`);
       if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
+      if (s.noTextMatch) extras.push(`${s.noTextMatch} without the text kept`);
+      if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
       if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
       extras.push(`${s.skippedRetweets} retweets left alone`);
       const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
@@ -228,17 +258,21 @@
     kept: 0, skippedRetweets: 0, // filters
     unreadable: 0, // like filter
     noMention: 0, // mention filter
+    noTextMatch: 0, textExcluded: 0, // text filters
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
-  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true;
+  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true
+    || FILTERS.textContains !== null || FILTERS.textExcludes !== null;
 
   // Short human description of the active filter(s), for log and prompt lines.
   const filterLabel = () => {
     const parts = [];
     if (FILTERS.minLikes !== null) parts.push(`fewer than ${FILTERS.minLikes} likes`);
     if (FILTERS.hasMention === true) parts.push('mentioning another user');
+    if (FILTERS.textContains !== null) parts.push(`containing "${FILTERS.textContains}"`);
+    if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
     return parts.join(' and ');
   };
 
@@ -322,6 +356,8 @@
   //   'unreadableLikes'  like count missing or not a whole number (kept)
   //   'kept'             like count is at or above the threshold
   //   'noMention'        mention filter on and the tweet mentions nobody
+  //   'noTextMatch'      text contains filter on and the text does not contain it
+  //   'textExcluded'     text excludes filter on and the text contains it
   function keep(t) {
     if (!anyFilter()) return { delete: true };
 
@@ -337,6 +373,16 @@
     if (FILTERS.hasMention === true) {
       const mentions = t.entities?.user_mentions;
       if (!Array.isArray(mentions) || mentions.length === 0) return { delete: false, reason: 'noMention' };
+    }
+
+    if (FILTERS.textContains !== null || FILTERS.textExcludes !== null) {
+      const lower = text.toLowerCase();
+      if (FILTERS.textContains !== null && !lower.includes(FILTERS.textContains.toLowerCase())) {
+        return { delete: false, reason: 'noTextMatch' };
+      }
+      if (FILTERS.textExcludes !== null && lower.includes(FILTERS.textExcludes.toLowerCase())) {
+        return { delete: false, reason: 'textExcluded' };
+      }
     }
 
     return { delete: true };
@@ -366,6 +412,15 @@
   // Returns true (filter on) or null (filter off). Confirm has no third option,
   // so to abort the whole run, cancel the like question above.
   const askHasMention = () => (confirm(say.mentionQuestion) ? true : null);
+
+  // Asks for a case-insensitive substring to match against the tweet text.
+  // Returns the trimmed substring (filter on) or null (filter off: empty or Cancel).
+  function askText(question) {
+    const answer = prompt(question, '');
+    if (answer === null) return null;
+    const trimmed = answer.trim();
+    return trimmed === '' ? null : trimmed;
+  }
 
   // A like count as X stores it ("12" or 12), or null when it isn't a whole number.
   const toCount = (raw) => (/^\d+$/.test(String(raw ?? '')) ? Number(raw) : null);
@@ -423,6 +478,8 @@
     if (chosenLikes === undefined) { console.log(say.cancelled); return; }
     FILTERS.minLikes = chosenLikes;
     FILTERS.hasMention = askHasMention();
+    FILTERS.textContains = askText(say.textContainsQuestion);
+    FILTERS.textExcludes = askText(say.textExcludesQuestion);
 
     let tweets = all;
     if (!anyFilter()) {
@@ -436,6 +493,8 @@
         else if (d.reason === 'unreadableLikes') stats.unreadable++;
         else if (d.reason === 'kept') stats.kept++;
         else if (d.reason === 'noMention') stats.noMention++;
+        else if (d.reason === 'noTextMatch') stats.noTextMatch++;
+        else if (d.reason === 'textExcluded') stats.textExcluded++;
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }

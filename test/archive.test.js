@@ -26,6 +26,16 @@ const MENTIONS = [
 ];
 const WITH_MENTION = ['DeleteTweet:11', 'DeleteTweet:13'];
 
+// Tweets built to exercise text contains/excludes filters.
+const TEXTS = [
+  { id_str: '30', full_text: 'I love Linux' },
+  { id_str: '31', full_text: 'windows forever' },
+  { id_str: '32', full_text: 'LINUX is fine too' },   // case insensitive contains match
+  { id_str: '33', full_text: 'My wedding photos' },
+  { id_str: '34', full_text: 'nothing interesting' },
+  { id_str: '35', full_text: 'RT @x: linux is best' }, // retweet, left alone when any filter on
+];
+
 const runArchive = (script, answers, filterConfirms = []) =>
   run(script, { archive: true, file: archiveFile(TWEETS), answers, filterConfirms });
 const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
@@ -49,9 +59,10 @@ for (const script of SCRIPTS) {
 
   test(`${script} archive: invalid input asks again`, async () => {
     const r = await runArchive(script, ['abc', '0', '5']);
-    assert.equal(r.prompts.length, 3);
-    assert.match(r.prompts[1], /abc/);
-    assert.notEqual(r.prompts[2], r.prompts[0]);
+    const likePrompts = r.prompts.filter((p) => p.includes('Like filter'));
+    assert.equal(likePrompts.length, 3);
+    assert.match(likePrompts[1], /abc/);
+    assert.notEqual(likePrompts[2], likePrompts[0]);
     assert.deepEqual(sent(r), UNDER_5);
   });
 
@@ -60,9 +71,9 @@ for (const script of SCRIPTS) {
     assert.deepEqual(r.calls, []);
   });
 
-  test(`${script} archive: like question comes after the file is chosen, mention question after it`, async () => {
+  test(`${script} archive: like question comes after the file is chosen, mention and text questions after it`, async () => {
     const r = await runArchive(script, ['']);
-    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm']);
+    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt']);
   });
 
   test(`${script} archive: declining the mention filter leaves behavior unchanged`, async () => {
@@ -113,5 +124,35 @@ for (const script of SCRIPTS) {
     const r = await runArchive(script, [null], [true]);
     assert.deepEqual(r.events, ['confirm', 'file', 'prompt']);
     assert.deepEqual(r.calls, []);
+  });
+
+  test(`${script} archive: text contains filter deletes only tweets containing the substring (case insensitive)`, async () => {
+    const r = await runArchiveWith(script, TEXTS, ['', 'linux']);
+    assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:32']);
+  });
+
+  test(`${script} archive: text excludes filter keeps tweets containing the substring (case insensitive)`, async () => {
+    const r = await runArchiveWith(script, TEXTS, ['', '', 'wedding']);
+    // id 35 is a retweet (left alone when any filter on); 33 contains wedding (kept).
+    assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:31', 'DeleteTweet:32', 'DeleteTweet:34']);
+  });
+
+  test(`${script} archive: contains and excludes combine (AND)`, async () => {
+    // Keep tweets containing 'linux' AND not containing 'is'. Only id 30 qualifies; 32 has 'is'.
+    const r = await runArchiveWith(script, TEXTS, ['', 'linux', 'is']);
+    assert.deepEqual(sent(r), ['DeleteTweet:30']);
+  });
+
+  test(`${script} archive: empty text answer leaves the text filter off`, async () => {
+    const r = await runArchiveWith(script, TEXTS, ['', '  ']);
+    // Whitespace-only answer = off, so with no other filter every entry is deleted.
+    assert.deepEqual(sent(r), ['30', '31', '32', '33', '34', '35'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: cancel at the text contains question leaves that filter off`, async () => {
+    // null for the text contains prompt should mean "no filter" (not "abort the run").
+    const r = await runArchiveWith(script, TEXTS, ['', null, 'wedding']);
+    // wedding is still excluded; contains is off; retweet left alone because the excludes filter is on.
+    assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:31', 'DeleteTweet:32', 'DeleteTweet:34']);
   });
 }
