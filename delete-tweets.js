@@ -39,6 +39,10 @@
  *     - a TEXT EXCLUDES FILTER:
  *       - some text, e.g. "wedding": tweets whose text contains "wedding" are kept.
  *       - empty or Cancel: no text excludes filter.
+ *     - a REGEX FILTER:
+ *       - a JS regex, e.g. "^@" or "https?://\\S+" (case insensitive): only tweets
+ *         whose text matches the pattern are deleted.
+ *       - empty or Cancel: no regex filter.
  *     - a REPLY FILTER:
  *       - "r": only replies are deleted (tweets that answer another tweet).
  *       - "o": only originals are deleted (standalone tweets).
@@ -110,6 +114,9 @@
   //                 Archive-only; the current page does not expose tweet text.
   //   textExcludes  string: keep tweets whose full_text contains this substring
   //                 (case insensitive). null: no filter. Archive-only.
+  //   textRegex   RegExp (compiled from a user pattern, case insensitive):
+  //               delete only tweets whose full_text matches. null: no filter.
+  //               Archive-only.
   //   replyKind   'replies': delete only tweets that are replies (have an
   //               in_reply_to_status_id_str). 'originals': delete only tweets
   //               that are NOT replies. null: no filter. Archive-only.
@@ -131,6 +138,7 @@
     hasMention: null,
     textContains: null,
     textExcludes: null,
+    textRegex: null,
     replyKind: null,
     before: null,
     after: null,
@@ -184,6 +192,13 @@
       'Example: "wedding" leaves tweets containing wedding, Wedding or WEDDING alone.\n' +
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no text excludes filter.',
+    regexQuestion:
+      'Regex filter\n\n' +
+      'Delete only tweets whose text matches this JS regular expression (case insensitive).\n' +
+      'Examples: ^@ (starts with a mention), https?://\\S+ (has a URL), \\d{4} (has a 4-digit run).\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no regex filter.',
+    badRegex: (text, message) => `"${text}" is not a valid regex: ${message}.\n\n`,
     replyKindQuestion:
       'Reply filter\n\n' +
       'R: delete only replies (tweets answering another tweet).\n' +
@@ -244,6 +259,7 @@
       if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
       if (s.noTextMatch) bits.push(`No text match (kept): ${s.noTextMatch}`);
       if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
+      if (s.noRegexMatch) bits.push(`No regex match (kept): ${s.noRegexMatch}`);
       if (s.notReply) bits.push(`Not a reply (kept): ${s.notReply}`);
       if (s.isReply) bits.push(`Reply (kept): ${s.isReply}`);
       if (s.outsideRange) bits.push(`Outside date range (kept): ${s.outsideRange}`);
@@ -267,6 +283,7 @@
       if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
       if (s.noTextMatch) extras.push(`${s.noTextMatch} without the text kept`);
       if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
+      if (s.noRegexMatch) extras.push(`${s.noRegexMatch} not matching the regex kept`);
       if (s.notReply) extras.push(`${s.notReply} non-replies kept`);
       if (s.isReply) extras.push(`${s.isReply} replies kept`);
       if (s.outsideRange) extras.push(`${s.outsideRange} outside the date range kept`);
@@ -362,7 +379,7 @@
     unreadable: 0, // like filter
     keptRetweets: 0, unreadableRetweets: 0, // retweet-count filter
     noMention: 0, // mention filter
-    noTextMatch: 0, textExcluded: 0, // text filters
+    noTextMatch: 0, textExcluded: 0, noRegexMatch: 0, // text filters
     notReply: 0, isReply: 0, // reply filter
     outsideRange: 0, unreadableDate: 0, // date range filter
     noLink: 0, noMedia: 0, notQuote: 0, // content type filters
@@ -373,6 +390,7 @@
   const anyFilter = () => FILTERS.minLikes !== null || FILTERS.minRetweets !== null
     || FILTERS.hasMention === true
     || FILTERS.textContains !== null || FILTERS.textExcludes !== null
+    || FILTERS.textRegex !== null
     || FILTERS.replyKind !== null
     || FILTERS.before !== null || FILTERS.after !== null
     || FILTERS.hasLink === true || FILTERS.hasMedia === true || FILTERS.isQuote === true;
@@ -385,6 +403,7 @@
     if (FILTERS.hasMention === true) parts.push('mentioning another user');
     if (FILTERS.textContains !== null) parts.push(`containing "${FILTERS.textContains}"`);
     if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
+    if (FILTERS.textRegex !== null) parts.push(`matching /${FILTERS.textRegex.source}/`);
     if (FILTERS.replyKind === 'replies') parts.push('that are replies');
     if (FILTERS.replyKind === 'originals') parts.push('that are not replies');
     if (FILTERS.after !== null) parts.push(`dated ${formatDate(FILTERS.after)} or later`);
@@ -479,6 +498,7 @@
   //   'noMention'        mention filter on and the tweet mentions nobody
   //   'noTextMatch'      text contains filter on and the text does not contain it
   //   'textExcluded'     text excludes filter on and the text contains it
+  //   'noRegexMatch'     regex filter on and the text does not match
   //   'notReply'         reply filter is 'replies' and the tweet is not a reply
   //   'isReply'          reply filter is 'originals' and the tweet is a reply
   //   'outsideRange'     date range on and the tweet is outside it
@@ -517,6 +537,10 @@
       if (FILTERS.textExcludes !== null && lower.includes(FILTERS.textExcludes.toLowerCase())) {
         return { delete: false, reason: 'textExcluded' };
       }
+    }
+
+    if (FILTERS.textRegex !== null && !FILTERS.textRegex.test(text)) {
+      return { delete: false, reason: 'noRegexMatch' };
     }
 
     if (FILTERS.replyKind !== null) {
@@ -602,6 +626,23 @@
     if (answer === null) return null;
     const trimmed = answer.trim();
     return trimmed === '' ? null : trimmed;
+  }
+
+  // Asks for a regex to match against the tweet text. Returns a case-insensitive RegExp
+  // (filter on) or null (filter off: empty or Cancel). Invalid patterns re-ask with a note.
+  function askRegex(question) {
+    let note = '';
+    while (true) {
+      const answer = prompt(note + question, '');
+      if (answer === null) return null;
+      const text = answer.trim();
+      if (text === '') return null;
+      try {
+        return new RegExp(text, 'i');
+      } catch (e) {
+        note = say.badRegex(text, e.message);
+      }
+    }
   }
 
   // Parses a YYYY-MM-DD string to a UTC-midnight ms timestamp, or null if invalid.
@@ -705,6 +746,7 @@
     FILTERS.hasMention = askHasMention();
     FILTERS.textContains = askText(say.textContainsQuestion);
     FILTERS.textExcludes = askText(say.textExcludesQuestion);
+    FILTERS.textRegex = askRegex(say.regexQuestion);
     FILTERS.replyKind = askReplyKind();
     FILTERS.before = askDate(say.beforeDateQuestion);
     FILTERS.after = askDate(say.afterDateQuestion);
@@ -728,6 +770,7 @@
         else if (d.reason === 'noMention') stats.noMention++;
         else if (d.reason === 'noTextMatch') stats.noTextMatch++;
         else if (d.reason === 'textExcluded') stats.textExcluded++;
+        else if (d.reason === 'noRegexMatch') stats.noRegexMatch++;
         else if (d.reason === 'notReply') stats.notReply++;
         else if (d.reason === 'isReply') stats.isReply++;
         else if (d.reason === 'outsideRange') stats.outsideRange++;
