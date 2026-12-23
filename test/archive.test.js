@@ -36,6 +36,15 @@ const TEXTS = [
   { id_str: '35', full_text: 'RT @x: linux is best' }, // retweet, left alone when any filter on
 ];
 
+// Tweets built to exercise the reply filter.
+const REPLIES = [
+  { id_str: '40', full_text: 'standalone a' },
+  { id_str: '41', full_text: '@x hi', in_reply_to_status_id_str: '999' }, // a reply
+  { id_str: '42', full_text: 'standalone b' },
+  { id_str: '43', full_text: '@y there', in_reply_to_status_id_str: '998' }, // a reply
+  { id_str: '44', full_text: 'RT @x: hi' }, // retweet, left alone when any filter on
+];
+
 const runArchive = (script, answers, filterConfirms = []) =>
   run(script, { archive: true, file: archiveFile(TWEETS), answers, filterConfirms });
 const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
@@ -73,7 +82,7 @@ for (const script of SCRIPTS) {
 
   test(`${script} archive: like question comes after the file is chosen, mention and text questions after it`, async () => {
     const r = await runArchive(script, ['']);
-    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt']);
+    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt', 'prompt']);
   });
 
   test(`${script} archive: declining the mention filter leaves behavior unchanged`, async () => {
@@ -154,5 +163,34 @@ for (const script of SCRIPTS) {
     const r = await runArchiveWith(script, TEXTS, ['', null, 'wedding']);
     // wedding is still excluded; contains is off; retweet left alone because the excludes filter is on.
     assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:31', 'DeleteTweet:32', 'DeleteTweet:34']);
+  });
+
+  test(`${script} archive: reply filter "r" deletes only replies`, async () => {
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'r']);
+    assert.deepEqual(sent(r), ['DeleteTweet:41', 'DeleteTweet:43']);
+  });
+
+  test(`${script} archive: reply filter "o" deletes only non-replies`, async () => {
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'o']);
+    // id 44 is a retweet, left alone when any filter is on.
+    assert.deepEqual(sent(r), ['DeleteTweet:40', 'DeleteTweet:42']);
+  });
+
+  test(`${script} archive: reply filter long words are accepted`, async () => {
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'Replies']);
+    assert.deepEqual(sent(r), ['DeleteTweet:41', 'DeleteTweet:43']);
+  });
+
+  test(`${script} archive: reply filter asks again on invalid input`, async () => {
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'maybe', 'r']);
+    const replyPrompts = r.prompts.filter((p) => p.includes('Reply filter'));
+    assert.equal(replyPrompts.length, 2);
+    assert.match(replyPrompts[1], /maybe/);
+    assert.deepEqual(sent(r), ['DeleteTweet:41', 'DeleteTweet:43']);
+  });
+
+  test(`${script} archive: reply filter empty answer leaves it off`, async () => {
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '']);
+    assert.deepEqual(sent(r), ['40', '41', '42', '43', '44'].map((id) => `DeleteTweet:${id}`));
   });
 }

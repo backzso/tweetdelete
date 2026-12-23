@@ -36,6 +36,10 @@
  *     - a TEXT EXCLUDES FILTER:
  *       - some text, e.g. "wedding": tweets whose text contains "wedding" are kept.
  *       - empty or Cancel: no text excludes filter.
+ *     - a REPLY FILTER:
+ *       - "r": only replies are deleted (tweets that answer another tweet).
+ *       - "o": only originals are deleted (standalone tweets).
+ *       - empty or Cancel: no reply filter.
  *     With every filter off, every tweet in the archive is deleted. With any filter
  *     on, retweets are left alone.
  *
@@ -92,11 +96,15 @@
   //                 Archive-only; the current page does not expose tweet text.
   //   textExcludes  string: keep tweets whose full_text contains this substring
   //                 (case insensitive). null: no filter. Archive-only.
+  //   replyKind   'replies': delete only tweets that are replies (have an
+  //               in_reply_to_status_id_str). 'originals': delete only tweets
+  //               that are NOT replies. null: no filter. Archive-only.
   const FILTERS = {
     minLikes: null,
     hasMention: null,
     textContains: null,
     textExcludes: null,
+    replyKind: null,
   };
   // =================================================================
 
@@ -138,6 +146,13 @@
       'Example: "wedding" leaves tweets containing wedding, Wedding or WEDDING alone.\n' +
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no text excludes filter.',
+    replyKindQuestion:
+      'Reply filter\n\n' +
+      'R: delete only replies (tweets answering another tweet).\n' +
+      'O: delete only originals (standalone tweets).\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no reply filter.',
+    replyKindInvalid: (text) => `"${text}" is not R or O.\n\n`,
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -157,6 +172,8 @@
       if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
       if (s.noTextMatch) bits.push(`No text match (kept): ${s.noTextMatch}`);
       if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
+      if (s.notReply) bits.push(`Not a reply (kept): ${s.notReply}`);
+      if (s.isReply) bits.push(`Reply (kept): ${s.isReply}`);
       return ' | ' + bits.join(' | ');
     },
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
@@ -171,6 +188,8 @@
       if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
       if (s.noTextMatch) extras.push(`${s.noTextMatch} without the text kept`);
       if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
+      if (s.notReply) extras.push(`${s.notReply} non-replies kept`);
+      if (s.isReply) extras.push(`${s.isReply} replies kept`);
       if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
       extras.push(`${s.skippedRetweets} retweets left alone`);
       const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
@@ -259,12 +278,14 @@
     unreadable: 0, // like filter
     noMention: 0, // mention filter
     noTextMatch: 0, textExcluded: 0, // text filters
+    notReply: 0, isReply: 0, // reply filter
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
   const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true
-    || FILTERS.textContains !== null || FILTERS.textExcludes !== null;
+    || FILTERS.textContains !== null || FILTERS.textExcludes !== null
+    || FILTERS.replyKind !== null;
 
   // Short human description of the active filter(s), for log and prompt lines.
   const filterLabel = () => {
@@ -273,6 +294,8 @@
     if (FILTERS.hasMention === true) parts.push('mentioning another user');
     if (FILTERS.textContains !== null) parts.push(`containing "${FILTERS.textContains}"`);
     if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
+    if (FILTERS.replyKind === 'replies') parts.push('that are replies');
+    if (FILTERS.replyKind === 'originals') parts.push('that are not replies');
     return parts.join(' and ');
   };
 
@@ -358,6 +381,8 @@
   //   'noMention'        mention filter on and the tweet mentions nobody
   //   'noTextMatch'      text contains filter on and the text does not contain it
   //   'textExcluded'     text excludes filter on and the text contains it
+  //   'notReply'         reply filter is 'replies' and the tweet is not a reply
+  //   'isReply'          reply filter is 'originals' and the tweet is a reply
   function keep(t) {
     if (!anyFilter()) return { delete: true };
 
@@ -383,6 +408,12 @@
       if (FILTERS.textExcludes !== null && lower.includes(FILTERS.textExcludes.toLowerCase())) {
         return { delete: false, reason: 'textExcluded' };
       }
+    }
+
+    if (FILTERS.replyKind !== null) {
+      const isReply = !!t.in_reply_to_status_id_str;
+      if (FILTERS.replyKind === 'replies' && !isReply) return { delete: false, reason: 'notReply' };
+      if (FILTERS.replyKind === 'originals' && isReply) return { delete: false, reason: 'isReply' };
     }
 
     return { delete: true };
@@ -420,6 +451,21 @@
     if (answer === null) return null;
     const trimmed = answer.trim();
     return trimmed === '' ? null : trimmed;
+  }
+
+  // Asks whether to limit deletion to replies or originals.
+  // Returns 'replies', 'originals' or null (filter off: empty or Cancel).
+  function askReplyKind() {
+    let note = '';
+    while (true) {
+      const answer = prompt(note + say.replyKindQuestion, '');
+      if (answer === null) return null;
+      const text = answer.trim().toLowerCase();
+      if (text === '') return null;
+      if (text === 'r' || text === 'replies') return 'replies';
+      if (text === 'o' || text === 'originals') return 'originals';
+      note = say.replyKindInvalid(answer);
+    }
   }
 
   // A like count as X stores it ("12" or 12), or null when it isn't a whole number.
@@ -480,6 +526,7 @@
     FILTERS.hasMention = askHasMention();
     FILTERS.textContains = askText(say.textContainsQuestion);
     FILTERS.textExcludes = askText(say.textExcludesQuestion);
+    FILTERS.replyKind = askReplyKind();
 
     let tweets = all;
     if (!anyFilter()) {
@@ -495,6 +542,8 @@
         else if (d.reason === 'noMention') stats.noMention++;
         else if (d.reason === 'noTextMatch') stats.noTextMatch++;
         else if (d.reason === 'textExcluded') stats.textExcluded++;
+        else if (d.reason === 'notReply') stats.notReply++;
+        else if (d.reason === 'isReply') stats.isReply++;
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
