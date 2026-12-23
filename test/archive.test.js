@@ -347,6 +347,16 @@ for (const script of SCRIPTS) {
     assert.deepEqual(sent(r), ['DeleteTweet:65', 'DeleteTweet:66']);
   });
 
+  test(`${script} archive: quote filter accepts is_quote_status stored as a string`, async () => {
+    // Some archive vintages stringify the booleans; keep() handles both forms.
+    const stringQuote = [
+      { id_str: '70', full_text: 'plain' },
+      { id_str: '71', full_text: 'string quote', is_quote_status: 'true' },
+    ];
+    const r = await runArchiveWith(script, stringQuote, ['', ''], [false, false, false, true]);
+    assert.deepEqual(sent(r), ['DeleteTweet:71']);
+  });
+
   test(`${script} archive: link, media and quote filters combine (AND)`, async () => {
     // No tweet has link AND media AND is a quote -> nothing is sent.
     const r = await runArchiveWith(script, CONTENT, ['', ''], [false, true, true, true]);
