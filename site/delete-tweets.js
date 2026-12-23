@@ -165,11 +165,12 @@
     failed: (op, status, details) => `${op} failed (HTTP ${status}): ${details}`,
     likeQuestion:
       'Like filter\n\n' +
-      'Delete only tweets with fewer than how many likes?\n' +
+      'Cancel: abort the entire run (nothing is deleted). This is the only abort gate\n' +
+      '        until the final "Proceed with deletion?" confirm at the end.\n' +
+      'OK (empty): no like filter, continue to the next filter question.\n' +
+      'OK (number): delete only tweets with fewer than that many likes.\n\n' +
       'Example: 5 deletes tweets with 0 to 4 likes and keeps those with 5 or more.\n' +
-      'Retweets are left alone when any filter is on.\n\n' +
-      'Leave empty and press OK for no like filter.\n' +
-      'Cancel: stop without deleting anything.',
+      'Retweets are left alone when any filter is on.',
     retweetQuestion:
       'Retweet-count filter\n\n' +
       'Delete only tweets with fewer than how many retweets?\n' +
@@ -199,9 +200,10 @@
       'Regex filter\n\n' +
       'Delete only tweets whose text matches this JS regular expression (case insensitive).\n' +
       'Examples: ^@ (starts with a mention), https?://\\S+ (has a URL), \\d{4} (has a 4-digit run).\n' +
+      'Literal form /pattern/flags is also accepted; "i" is added if you omit it.\n' +
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no regex filter.',
-    badRegex: (text, message) => `"${text}" is not a valid regex: ${message}.\n\n`,
+    badRegex: (text, message) => `"${text}" is not a valid regex: ${message}. Try a simpler pattern, like ^@ or /foo/i.\n\n`,
     replyKindQuestion:
       'Reply filter\n\n' +
       'R: delete only replies (tweets answering another tweet).\n' +
@@ -221,7 +223,7 @@
       'Example: 2020-01-01 deletes tweets from 2020 onwards.\n' +
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no lower date limit.',
-    badDate: (text) => `"${text}" is not a valid YYYY-MM-DD date.\n\n`,
+    badDate: (text) => `"${text}" is not a valid YYYY-MM-DD date. Example: 2020-01-15.\n\n`,
     dateRangeEmpty: (after, before) =>
       `After (${after}) is on or after Before (${before}): no tweet can be in this range. Please re-enter both dates.`,
     hasLinkQuestion:
@@ -242,7 +244,7 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'OK: only quote tweets are deleted.\n' +
       'Cancel: no quote filter.',
-    notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
+    notWholeNumber: (text) => `"${text}" is not a whole number. Enter an integer like 5.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     zeroRetweets: '0 would delete nothing: no tweet has fewer than 0 retweets. To delete tweets with no retweets, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -304,11 +306,11 @@
         `${extras.join(', ')}.${likesNote} Starting deletion...`;
     },
     howToStop: 'To stop: STOP_DELETE = true',
-    confirmProceed: (count, total, label) =>
+    confirmProceed: (count, total, parts) =>
       'Proceed with deletion?\n\n' +
       `This will delete ${count} of ${total} tweets` +
-      (label ? ` matching: ${label}` : '') + '.\n' +
-      'This cannot be undone.\n\n' +
+      (parts.length ? ' matching:\n' + parts.map((p) => `  • ${p}`).join('\n') : '.') +
+      '\n\nThis cannot be undone.\n\n' +
       'OK: proceed.\n' +
       'Cancel: abort (no tweet is touched).\n\n' +
       'To preview without deleting, cancel here and set DRY_RUN = true at the top of the script.',
@@ -409,8 +411,10 @@
     || FILTERS.before !== null || FILTERS.after !== null
     || FILTERS.hasLink === true || FILTERS.hasMedia === true || FILTERS.isQuote === true;
 
-  // Short human description of the active filter(s), for log and prompt lines.
-  const filterLabel = () => {
+  // Active filter(s) as short human phrases. filterLabel joins them for one-line
+  // log output; filterParts keeps them separate so the proceed-confirm can list
+  // them as bullets (an "and"-joined 12-filter sentence is unreadable in a modal).
+  const filterParts = () => {
     const parts = [];
     if (FILTERS.minLikes !== null) parts.push(`fewer than ${FILTERS.minLikes} likes`);
     if (FILTERS.minRetweets !== null) parts.push(`fewer than ${FILTERS.minRetweets} retweets`);
@@ -425,8 +429,9 @@
     if (FILTERS.hasLink === true) parts.push('with a link');
     if (FILTERS.hasMedia === true) parts.push('with media');
     if (FILTERS.isQuote === true) parts.push('that are quote tweets');
-    return parts.join(' and ');
+    return parts;
   };
+  const filterLabel = () => filterParts().join(' and ');
 
   async function gqlPost(queryId, opName, variables) {
     let netErrors = 0;
@@ -826,7 +831,7 @@
     // Final safety check before sending any delete: a user who misset a filter
     // or picked the wrong file can still back out here. Dry run skips it because
     // nothing is actually sent.
-    if (!DRY_RUN && !confirm(say.confirmProceed(tweets.length, all.length, filterLabel()))) {
+    if (!DRY_RUN && !confirm(say.confirmProceed(tweets.length, all.length, filterParts()))) {
       console.log(say.cancelled);
       return;
     }
