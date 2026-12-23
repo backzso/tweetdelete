@@ -56,6 +56,18 @@
   const X_CLIENT_UUID = '';           // fill in only if you get 404/403
   // =================================================================
 
+  // ============================ FILTERS ============================
+  // What to delete. A null (or empty) filter is off: with every filter off,
+  // every tweet is deleted. New archive filters are added here and get a
+  // branch in keep() below. Retweets are left alone whenever any filter is on.
+  //
+  //   minLikes  number, e.g. 5: delete only tweets with fewer than 5 likes.
+  //             null: no like filter (set interactively by askMinLikes()).
+  const FILTERS = {
+    minLikes: null,
+  };
+  // =================================================================
+
   // ============================ MESSAGES ============================
   // Everything the script says, in one place.
   const say = {
@@ -177,7 +189,9 @@
     kept: 0, skippedRetweets: 0, unreadable: 0, // like filter only
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
-  let minLikes = null; // like filter: delete only tweets with fewer likes than this (null = no filter)
+
+  // Whether any filter is currently narrowing what gets deleted.
+  const anyFilter = () => FILTERS.minLikes !== null;
 
   async function gqlPost(queryId, opName, variables) {
     let netErrors = 0;
@@ -250,6 +264,26 @@
   const deleteRetweet = (id) =>
     gqlPost('iQtK4dl5hBmXewYZuEOKVw', 'DeleteRetweet', { source_tweet_id: id, dark_request: false });
 
+  // ============================ FILTER DECISION ============================
+  // Decide whether to delete one tweet from the archive.
+  // Returns { delete: true } or { delete: false, reason }, where reason is one of
+  //   'retweet'          a retweet, left alone while any filter is on
+  //   'unreadableLikes'  like count missing or not a whole number (kept)
+  //   'kept'             like count is at or above the threshold
+  function keep(t) {
+    const text = t.full_text ?? t.text ?? '';
+    const isRetweet = /^RT @/.test(text);
+
+    if (FILTERS.minLikes !== null) {
+      if (isRetweet) return { delete: false, reason: 'retweet' };
+      const likes = toCount(t.favorite_count);
+      if (likes === null) return { delete: false, reason: 'unreadableLikes' };
+      if (likes >= FILTERS.minLikes) return { delete: false, reason: 'kept' };
+    }
+
+    return { delete: true };
+  }
+
   // ============================ LIKE FILTER ============================
   // Asks for the like threshold. Returns a number (delete tweets with fewer likes than that),
   // null (no filter: delete everything) or undefined (cancelled: delete nothing).
@@ -284,8 +318,8 @@
 
   function logStats() {
     let line = say.stats(stats);
-    if (minLikes !== null) {
-      line += say.statsFilter(minLikes, stats);
+    if (anyFilter()) {
+      line += say.statsFilter(FILTERS.minLikes, stats);
       if (stats.unreadable) line += say.statsUnreadable(stats.unreadable);
     }
     console.log(line);
@@ -324,28 +358,29 @@
     }
 
     const all = entries.map((e) => e.tweet ?? e).filter((t) => t.id_str);
-    minLikes = askMinLikes();
-    if (minLikes === undefined) { console.log(say.cancelled); return; }
+    const chosen = askMinLikes();
+    if (chosen === undefined) { console.log(say.cancelled); return; }
+    FILTERS.minLikes = chosen;
 
     let tweets = all;
-    if (minLikes === null) {
+    if (!anyFilter()) {
       console.log(say.archiveAll(all.length));
     } else {
-      tweets = all.filter((t) => {
-        // Retweets are stored as "RT @user: ..." and are left alone by the like filter.
-        if (/^RT @/.test(t.full_text ?? t.text ?? '')) { stats.skippedRetweets++; return false; }
-        const likes = toCount(t.favorite_count);
-        if (likes === null) { stats.unreadable++; return false; }
-        if (likes >= minLikes) { stats.kept++; return false; }
-        return true;
-      });
-      console.log(say.archiveFiltered(all.length, tweets.length, minLikes, stats));
+      tweets = [];
+      for (const t of all) {
+        const d = keep(t);
+        if (d.delete) { tweets.push(t); continue; }
+        if (d.reason === 'retweet') stats.skippedRetweets++;
+        else if (d.reason === 'unreadableLikes') stats.unreadable++;
+        else if (d.reason === 'kept') stats.kept++;
+      }
+      console.log(say.archiveFiltered(all.length, tweets.length, FILTERS.minLikes, stats));
     }
     console.log(say.howToStop);
 
     for (let i = 0; i < tweets.length; i++) {
       if (window.STOP_DELETE) { console.log(say.stopped); break; }
-      if (minLikes !== null) logDecision(toCount(tweets[i].favorite_count), true, tweets[i].id_str);
+      if (anyFilter()) logDecision(toCount(tweets[i].favorite_count), true, tweets[i].id_str);
       // Retweets also appear in the archive under their own id and are removed via DeleteTweet.
       const r = await deleteTweet(tweets[i].id_str);
       if (!handleResult(r, 'tweet')) break;
@@ -467,9 +502,10 @@
       alert(say.noTwid);
       return;
     }
-    minLikes = askMinLikes();
-    if (minLikes === undefined) { console.log(say.cancelled); return; }
-    console.log(minLikes === null ? say.startAll(myHandle) : say.startFiltered(myHandle, minLikes));
+    const chosen = askMinLikes();
+    if (chosen === undefined) { console.log(say.cancelled); return; }
+    FILTERS.minLikes = chosen;
+    console.log(!anyFilter() ? say.startAll(myHandle) : say.startFiltered(myHandle, FILTERS.minLikes));
     console.log(say.howToStop);
 
     const MAX_ATTEMPTS = 3;
@@ -495,16 +531,16 @@
         if (done.has(tweet.id)) fade(article); // X may have drawn it again
         if (processed.has(tweet.id)) continue;
         // The like filter needs the count; on the older page it appears with the action bar.
-        if (minLikes !== null && tweet.mine && tweet.likes === undefined) continue;
+        if (FILTERS.minLikes !== null && tweet.mine && tweet.likes === undefined) continue;
         processed.add(tweet.id);
         sawNew = true;
 
         // Your own tweet you also retweeted counts as yours: deleting it removes the retweet too.
         if (!tweet.mine && !tweet.myRetweet) continue; // someone else's tweet (reply context): skip
         sawYours = true;
-        if (minLikes !== null) {
-          if (!tweet.mine) { stats.skippedRetweets++; continue; } // the like filter leaves retweets alone
-          if (tweet.likes === null || tweet.likes >= minLikes) {
+        if (anyFilter()) {
+          if (!tweet.mine) { stats.skippedRetweets++; continue; } // filters leave retweets alone
+          if (tweet.likes === null || tweet.likes >= FILTERS.minLikes) {
             if (tweet.likes === null) stats.unreadable++;
             else stats.kept++;
             logDecision(tweet.likes, false, tweet.id);
@@ -561,13 +597,13 @@
       if (!tweet) left.unreadable++;
       else if (done.has(tweet.id)) left.deleted++;
       else if (!tweet.mine && !tweet.myRetweet) left.others++;
-      else if (minLikes !== null && !tweet.mine) left.retweets++;
-      else if (minLikes !== null && tweet.likes === null) left.unreadableLikes++;
-      else if (minLikes !== null && tweet.likes >= minLikes) left.kept++;
+      else if (anyFilter() && !tweet.mine) left.retweets++;
+      else if (anyFilter() && tweet.likes === null) left.unreadableLikes++;
+      else if (FILTERS.minLikes !== null && tweet.likes >= FILTERS.minLikes) left.kept++;
       else left.pending++;
     }
-    if (Object.values(left).some(Boolean)) console.log(say.pageSummary(left, minLikes));
-    console.log(minLikes === null ? say.hintAll : say.hintFiltered);
+    if (Object.values(left).some(Boolean)) console.log(say.pageSummary(left, FILTERS.minLikes));
+    console.log(!anyFilter() ? say.hintAll : say.hintFiltered);
   }
 
   // ============================ START ============================
