@@ -303,6 +303,14 @@
         `${extras.join(', ')}.${likesNote} Starting deletion...`;
     },
     howToStop: 'To stop: STOP_DELETE = true',
+    confirmProceed: (count, total, label) =>
+      'Proceed with deletion?\n\n' +
+      `This will delete ${count} of ${total} tweets` +
+      (label ? ` matching: ${label}` : '') + '.\n' +
+      'This cannot be undone.\n\n' +
+      'OK: proceed.\n' +
+      'Cancel: abort (no tweet is touched).\n\n' +
+      'To preview without deleting, cancel here and set DRY_RUN = true at the top of the script.',
     stopped: '⏹️ Stopped.',
     progress: (done, total) => `... ${done}/${total} processed`,
     archiveDone: '✅ Archive mode finished.',
@@ -586,11 +594,13 @@
   // null (no filter) or undefined (cancelled: delete nothing).
   function askMinLikes() {
     let note = '';
+    let last = '';
     while (true) {
-      const answer = prompt(note + say.likeQuestion, '');
+      const answer = prompt(note + say.likeQuestion, last);
       if (answer === null) return undefined;
       const text = answer.trim();
       if (text === '') return null;
+      last = answer;
       if (!/^\d+$/.test(text)) {
         note = say.notWholeNumber(text);
       } else if (Number(text) === 0) {
@@ -606,11 +616,13 @@
   // not "abort the run" (the like question above already provides the abort path).
   function askMinRetweets() {
     let note = '';
+    let last = '';
     while (true) {
-      const answer = prompt(note + say.retweetQuestion, '');
+      const answer = prompt(note + say.retweetQuestion, last);
       if (answer === null) return null;
       const text = answer.trim();
       if (text === '') return null;
+      last = answer;
       if (!/^\d+$/.test(text)) {
         note = say.notWholeNumber(text);
       } else if (Number(text) === 0) {
@@ -641,11 +653,13 @@
   // ('i' is added if the user did not include it).
   function askRegex(question) {
     let note = '';
+    let last = '';
     while (true) {
-      const answer = prompt(note + question, '');
+      const answer = prompt(note + question, last);
       if (answer === null) return null;
       const text = answer.trim();
       if (text === '') return null;
+      last = answer;
       const literal = text.match(/^\/(.+)\/([a-z]*)$/);
       const pattern = literal ? literal[1] : text;
       const flags = literal ? (literal[2].includes('i') ? literal[2] : literal[2] + 'i') : 'i';
@@ -673,11 +687,13 @@
   // Asks for a YYYY-MM-DD cutoff. Returns a ms timestamp (filter on) or null (off).
   function askDate(question) {
     let note = '';
+    let last = '';
     while (true) {
-      const answer = prompt(note + question, '');
+      const answer = prompt(note + question, last);
       if (answer === null) return null;
       const text = answer.trim();
       if (text === '') return null;
+      last = answer;
       const parsed = parseIsoDate(text);
       if (parsed !== null) return parsed;
       note = say.badDate(text);
@@ -688,11 +704,13 @@
   // Returns 'replies', 'originals' or null (filter off: empty or Cancel).
   function askReplyKind() {
     let note = '';
+    let last = '';
     while (true) {
-      const answer = prompt(note + say.replyKindQuestion, '');
+      const answer = prompt(note + say.replyKindQuestion, last);
       if (answer === null) return null;
       const text = answer.trim().toLowerCase();
       if (text === '') return null;
+      last = answer;
       if (text === 'r' || text === 'replies') return 'replies';
       if (text === 'o' || text === 'originals') return 'originals';
       note = say.replyKindInvalid(answer);
@@ -800,6 +818,14 @@
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
     if (DRY_RUN) console.log(say.dryRunBanner);
+    // Final safety check before sending any delete: a user who misset a filter
+    // or picked the wrong file can still back out here. Dry run skips it because
+    // nothing is actually sent.
+    if (!DRY_RUN && tweets.length > 0
+        && !confirm(say.confirmProceed(tweets.length, all.length, filterLabel()))) {
+      console.log(say.cancelled);
+      return;
+    }
     console.log(say.howToStop);
 
     for (let i = 0; i < tweets.length; i++) {

@@ -18,6 +18,7 @@ async function run(script, {
   archive = false, // answer to the first dialog: true = archive mode, false = timeline mode
   answers = [], // answers to the like question, in order; null = Cancel
   filterConfirms = [], // booleans, answers to any filter confirm dialog after the mode one
+  proceedConfirm = true, // answer to the final "Proceed with deletion?" confirm
   dryRun = false, // true: run the script with DRY_RUN = true (no API calls are sent)
   file = null, // text of the tweets.js file picked in archive mode
   setup = null, // (window) => void, runs before the script
@@ -29,6 +30,7 @@ async function run(script, {
   const alerts = [];
   const confirms = [];
   const prompts = [];
+  const promptDefaults = [];
   const events = [];
   const logs = [];
 
@@ -43,15 +45,18 @@ async function run(script, {
   const queue = [...answers];
   const confirmQueue = [...filterConfirms];
   window.confirm = (message) => {
+    const text = String(message);
     const isModeConfirm = confirms.length === 0;
     events.push('confirm');
-    confirms.push(String(message));
+    confirms.push(text);
     if (isModeConfirm) return archive;
+    if (text.includes('Proceed with deletion')) return proceedConfirm;
     return confirmQueue.length ? confirmQueue.shift() : false;
   };
-  window.prompt = (message) => {
+  window.prompt = (message, defaultValue) => {
     events.push('prompt');
     prompts.push(String(message));
+    promptDefaults.push(defaultValue === undefined ? '' : String(defaultValue));
     return queue.length ? queue.shift() : null;
   };
   window.alert = (message) => alerts.push(String(message));
@@ -96,7 +101,7 @@ async function run(script, {
     clearTimeout(timer);
     window.close();
   }
-  return { calls, alerts, confirms, prompts, events, logs, after: afterResult };
+  return { calls, alerts, confirms, prompts, promptDefaults, events, logs, after: afterResult };
 }
 
 // "DeleteTweet:111"-style list of the requests a run sent, in order.

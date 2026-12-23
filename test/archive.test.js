@@ -118,7 +118,7 @@ for (const script of SCRIPTS) {
     assert.deepEqual(r.events, [
       'confirm', 'file', 'prompt', 'prompt', 'confirm',
       'prompt', 'prompt', 'prompt', 'prompt', 'prompt', 'prompt',
-      'confirm', 'confirm', 'confirm',
+      'confirm', 'confirm', 'confirm', 'confirm',
     ]);
   });
 
@@ -395,6 +395,36 @@ for (const script of SCRIPTS) {
   test(`${script} archive: regex /pattern/i literal is honored`, async () => {
     const r = await runArchiveWith(script, TEXTS, ['', '', '', '', '/WEDDING/i']);
     assert.deepEqual(sent(r), ['DeleteTweet:33']);
+  });
+
+  test(`${script} archive: cancelling the final proceed confirm deletes nothing`, async () => {
+    const r = await run(script, {
+      archive: true, file: archiveFile(TWEETS), answers: ['', ''], proceedConfirm: false,
+    });
+    assert.deepEqual(r.calls, []);
+    assert.ok(r.confirms.some((c) => /Proceed with deletion/.test(c)), 'proceed confirm shown');
+  });
+
+  test(`${script} archive: dry run skips the proceed confirm`, async () => {
+    const r = await run(script, {
+      archive: true, file: archiveFile(TWEETS), answers: ['', ''], dryRun: true, proceedConfirm: false,
+    });
+    // proceedConfirm: false would cancel, but dry run never shows the confirm.
+    assert.deepEqual(r.calls, []); // no real calls anyway
+    assert.ok(!r.confirms.some((c) => /Proceed with deletion/.test(c)), 'no proceed confirm in dry run');
+    // The pre-run summary still ran, meaning the mode did not early-return via cancel.
+    assert.ok(r.logs.some((l) => /Found 7 entries/.test(l.text)));
+  });
+
+  test(`${script} archive: a re-asked prompt keeps the user's previous input as the default`, async () => {
+    const r = await runArchive(script, ['abc', '0', '5', '']);
+    // Pair each Like filter prompt with the default value the script offered.
+    const likeDefaults = r.prompts
+      .map((p, i) => [p, r.promptDefaults[i]])
+      .filter(([p]) => p.includes('Like filter'))
+      .map(([, d]) => d);
+    assert.deepEqual(likeDefaults, ['', 'abc', '0'],
+      'the re-prompt carries the previous answer as the default');
   });
 
   test(`${script} archive: inverted date range is rejected and re-asked`, async () => {
