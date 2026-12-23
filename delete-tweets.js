@@ -519,9 +519,9 @@
   //   'noLink'           link filter on and the tweet has no url entities
   //   'noMedia'          media filter on and the tweet has no media entities
   //   'notQuote'         quote filter on and the tweet is not a quote tweet
+  // Precondition: the caller has already verified anyFilter() is true. In the
+  // no-filter branch archiveMode deletes every entry without calling keep().
   function keep(t) {
-    if (!anyFilter()) return { delete: true };
-
     const text = t.full_text ?? t.text ?? '';
     // Native retweets carry a retweeted_status object in the archive; the older text
     // heuristic ("RT @…") also matched original tweets that happened to start that way.
