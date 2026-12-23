@@ -100,8 +100,9 @@ Notes:
 
 To preview what the script would delete without touching anything, set `DRY_RUN = true` in the `SETTINGS`
 block at the top of [`delete-tweets.js`](delete-tweets.js) and run it as usual. The console shows the
-same per-tweet lines and the same summary, but no delete request is sent. The final preview/confirm is
-skipped in dry-run, since nothing would be deleted anyway.
+same per-tweet lines and the same summary, but no delete request is sent. In timeline mode the page is
+not faded either, so the "deleted" cue stays honest. The final preview/confirm is skipped in dry-run,
+since nothing would be deleted anyway.
 
 ## Automatic mode (userscript)
 
