@@ -248,7 +248,8 @@
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
     decision: (likes, deleting, url) =>
       `${deleting ? '🗑️' : '💚'} ${likes} likes, ${deleting ? 'deleting' : 'keeping'} ${url}`,
-    dryRunBanner: '🧪 DRY RUN: no tweet will actually be deleted; the counts below are what the script would delete.',
+    dryRunBanner: '🧪 DRY RUN: no tweet will actually be deleted; counts shown are what the script would delete.',
+    nothingToDelete: '✅ Nothing to delete: no tweet in the archive matches the active filters.',
     stats: (s) =>
       `📊 Deleted: ${s.deleted} | Unretweeted: ${s.unretweeted} | ` +
       `Already gone: ${s.alreadyGone} | Failed: ${s.failed}`,
@@ -790,6 +791,7 @@
     FILTERS.hasMedia = confirm(say.hasMediaQuestion) ? true : null;
     FILTERS.isQuote = confirm(say.isQuoteQuestion) ? true : null;
 
+    if (DRY_RUN) console.log(say.dryRunBanner);
     let tweets = all;
     if (!anyFilter()) {
       console.log(say.archiveAll(all.length));
@@ -817,12 +819,14 @@
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
-    if (DRY_RUN) console.log(say.dryRunBanner);
+    if (tweets.length === 0) {
+      console.log(say.nothingToDelete);
+      return;
+    }
     // Final safety check before sending any delete: a user who misset a filter
     // or picked the wrong file can still back out here. Dry run skips it because
     // nothing is actually sent.
-    if (!DRY_RUN && tweets.length > 0
-        && !confirm(say.confirmProceed(tweets.length, all.length, filterLabel()))) {
+    if (!DRY_RUN && !confirm(say.confirmProceed(tweets.length, all.length, filterLabel()))) {
       console.log(say.cancelled);
       return;
     }
