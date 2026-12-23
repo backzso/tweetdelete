@@ -146,6 +146,9 @@
     hasMedia: null,
     isQuote: null,
   };
+  // Mode functions set their own fields; this guards against stale state leaking in
+  // if the two modes are ever run back to back in the same page load.
+  const resetFilters = () => { for (const k of Object.keys(FILTERS)) FILTERS[k] = null; };
   // =================================================================
 
   // ============================ MESSAGES ============================
@@ -219,6 +222,8 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no lower date limit.',
     badDate: (text) => `"${text}" is not a valid YYYY-MM-DD date.\n\n`,
+    dateRangeEmpty: (after, before) =>
+      `After (${after}) is on or after Before (${before}): no tweet can be in this range. Please re-enter both dates.`,
     hasLinkQuestion:
       'Link filter\n\n' +
       'Delete only tweets with at least one link?\n' +
@@ -510,7 +515,9 @@
     if (!anyFilter()) return { delete: true };
 
     const text = t.full_text ?? t.text ?? '';
-    if (/^RT @/.test(text)) return { delete: false, reason: 'retweet' };
+    // Native retweets carry a retweeted_status object in the archive; the older text
+    // heuristic ("RT @…") also matched original tweets that happened to start that way.
+    if (t.retweeted_status || t.retweeted === true) return { delete: false, reason: 'retweet' };
 
     if (FILTERS.minLikes !== null) {
       const likes = toCount(t.favorite_count);
@@ -630,6 +637,8 @@
 
   // Asks for a regex to match against the tweet text. Returns a case-insensitive RegExp
   // (filter on) or null (filter off: empty or Cancel). Invalid patterns re-ask with a note.
+  // Accepts a bare pattern (treated case insensitive) or JS literal form /pattern/flags
+  // ('i' is added if the user did not include it).
   function askRegex(question) {
     let note = '';
     while (true) {
@@ -637,8 +646,11 @@
       if (answer === null) return null;
       const text = answer.trim();
       if (text === '') return null;
+      const literal = text.match(/^\/(.+)\/([a-z]*)$/);
+      const pattern = literal ? literal[1] : text;
+      const flags = literal ? (literal[2].includes('i') ? literal[2] : literal[2] + 'i') : 'i';
       try {
-        return new RegExp(text, 'i');
+        return new RegExp(pattern, flags);
       } catch (e) {
         note = say.badRegex(text, e.message);
       }
@@ -716,6 +728,7 @@
 
   // ============================ ARCHIVE MODE ============================
   async function archiveMode() {
+    resetFilters();
     console.log(say.pickArchive);
     const file = await new Promise((resolve) => {
       const input = document.createElement('input');
@@ -738,7 +751,7 @@
       return;
     }
 
-    const all = entries.map((e) => e.tweet ?? e).filter((t) => t.id_str);
+    const all = entries.filter(Boolean).map((e) => e.tweet ?? e).filter((t) => t && t.id_str);
     const chosenLikes = askMinLikes();
     if (chosenLikes === undefined) { console.log(say.cancelled); return; }
     FILTERS.minLikes = chosenLikes;
@@ -748,8 +761,13 @@
     FILTERS.textExcludes = askText(say.textExcludesQuestion);
     FILTERS.textRegex = askRegex(say.regexQuestion);
     FILTERS.replyKind = askReplyKind();
-    FILTERS.before = askDate(say.beforeDateQuestion);
-    FILTERS.after = askDate(say.afterDateQuestion);
+    while (true) {
+      FILTERS.before = askDate(say.beforeDateQuestion);
+      FILTERS.after = askDate(say.afterDateQuestion);
+      // Only re-ask when both are set and the range is empty (after >= before).
+      if (FILTERS.before === null || FILTERS.after === null || FILTERS.after < FILTERS.before) break;
+      alert(say.dateRangeEmpty(formatDate(FILTERS.after), formatDate(FILTERS.before)));
+    }
     FILTERS.hasLink = confirm(say.hasLinkQuestion) ? true : null;
     FILTERS.hasMedia = confirm(say.hasMediaQuestion) ? true : null;
     FILTERS.isQuote = confirm(say.isQuoteQuestion) ? true : null;
@@ -885,6 +903,7 @@
 
   // ============================ TIMELINE MODE ============================
   async function timelineMode() {
+    resetFilters();
     const myHandle = location.pathname.split('/')[1]?.toLowerCase();
     if (!myHandle || ['home', 'search', 'explore', 'notifications', 'i'].includes(myHandle)) {
       alert(say.openOwnProfile);

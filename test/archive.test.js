@@ -9,7 +9,7 @@ const TWEETS = [
   { id_str: '2', favorite_count: '4', full_text: 'b' },
   { id_str: '3', favorite_count: '5', full_text: 'c' },
   { id_str: '4', favorite_count: '21852', full_text: 'd' },
-  { id_str: '5', favorite_count: '0', full_text: 'RT @x: e' }, // a retweet
+  { id_str: '5', favorite_count: '0', full_text: 'RT @x: e', retweeted_status: { id_str: '999' } }, // a retweet
   { id_str: '6', full_text: 'f' }, // no like count at all
   { id_str: '7', favorite_count: 3, full_text: 'g' }, // count stored as a number
 ];
@@ -22,7 +22,7 @@ const RTS = [
   { id_str: '82', full_text: 'ten', retweet_count: '10' },
   { id_str: '83', full_text: 'many', retweet_count: 42 }, // stored as a number
   { id_str: '84', full_text: 'no rt count' },             // retweet_count missing
-  { id_str: '85', full_text: 'RT @x: y', retweet_count: '0' }, // retweet, left alone when any filter on
+  { id_str: '85', full_text: 'RT @x: y', retweet_count: '0', retweeted_status: { id_str: '999' } }, // retweet, left alone when any filter on
 ];
 
 // Tweets built to exercise entities.user_mentions. Likes are irrelevant here (no like filter).
@@ -31,7 +31,7 @@ const MENTIONS = [
   { id_str: '11', full_text: '@alice hi', entities: { user_mentions: [{ screen_name: 'alice' }] } }, // one mention
   { id_str: '12', full_text: 'empty mentions', entities: { user_mentions: [] } },                    // empty array
   { id_str: '13', full_text: '@a @b', entities: { user_mentions: [{ screen_name: 'a' }, { screen_name: 'b' }] } },
-  { id_str: '14', full_text: 'RT @x: hi', entities: { user_mentions: [{ screen_name: 'x' }] } },     // a retweet
+  { id_str: '14', full_text: 'RT @x: hi', retweeted_status: { id_str: '999' }, entities: { user_mentions: [{ screen_name: 'x' }] } },     // a retweet
   { id_str: '15', full_text: 'entities but no mentions', entities: {} },                             // field missing
 ];
 const WITH_MENTION = ['DeleteTweet:11', 'DeleteTweet:13'];
@@ -43,7 +43,7 @@ const TEXTS = [
   { id_str: '32', full_text: 'LINUX is fine too' },   // case insensitive contains match
   { id_str: '33', full_text: 'My wedding photos' },
   { id_str: '34', full_text: 'nothing interesting' },
-  { id_str: '35', full_text: 'RT @x: linux is best' }, // retweet, left alone when any filter on
+  { id_str: '35', full_text: 'RT @x: linux is best', retweeted_status: { id_str: '999' } }, // retweet, left alone when any filter on
 ];
 
 // Tweets built to exercise the reply filter.
@@ -52,7 +52,7 @@ const REPLIES = [
   { id_str: '41', full_text: '@x hi', in_reply_to_status_id_str: '999' }, // a reply
   { id_str: '42', full_text: 'standalone b' },
   { id_str: '43', full_text: '@y there', in_reply_to_status_id_str: '998' }, // a reply
-  { id_str: '44', full_text: 'RT @x: hi' }, // retweet, left alone when any filter on
+  { id_str: '44', full_text: 'RT @x: hi', retweeted_status: { id_str: '999' } }, // retweet, left alone when any filter on
 ];
 
 // Tweets built to exercise the date range filter. created_at is the exact format
@@ -63,7 +63,7 @@ const DATED = [
   { id_str: '52', full_text: 'mid 22',   created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
   { id_str: '53', full_text: 'late 24',  created_at: 'Tue Dec 31 23:59:59 +0000 2024' },
   { id_str: '54', full_text: 'no date' }, // created_at missing: unreadable
-  { id_str: '55', full_text: 'RT @x: y', created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
+  { id_str: '55', full_text: 'RT @x: y', retweeted_status: { id_str: '999' }, created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
 ];
 
 // Tweets built to exercise the link / media / quote filters.
@@ -75,7 +75,7 @@ const CONTENT = [
   { id_str: '64', full_text: 'legacy media', entities: { media: [{ type: 'photo' }] } },
   { id_str: '65', full_text: 'quote via flag', is_quote_status: true },
   { id_str: '66', full_text: 'quote via id', quoted_status_id_str: '12345' },
-  { id_str: '67', full_text: 'RT @x: link', entities: { urls: [{ url: 'https://t.co/y' }] } },
+  { id_str: '67', full_text: 'RT @x: link', retweeted_status: { id_str: '999' }, entities: { urls: [{ url: 'https://t.co/y' }] } },
 ];
 
 const runArchive = (script, answers, filterConfirms = []) =>
@@ -145,7 +145,7 @@ for (const script of SCRIPTS) {
       { id_str: '11', full_text: 'no like count', entities: { user_mentions: [{ screen_name: 'a' }] } },
       { id_str: '20', favorite_count: '1', full_text: '@a hi', entities: { user_mentions: [{ screen_name: 'a' }] } },
       { id_str: '21', favorite_count: '99', full_text: '@a many likes', entities: { user_mentions: [{ screen_name: 'a' }] } },
-      { id_str: '22', favorite_count: '0', full_text: 'RT @x: y', entities: { user_mentions: [{ screen_name: 'x' }] } },
+      { id_str: '22', favorite_count: '0', full_text: 'RT @x: y', retweeted_status: { id_str: '999' }, entities: { user_mentions: [{ screen_name: 'x' }] } },
     ];
     const r = await runArchiveWith(script, both, ['5', ''], [true]);
     assert.deepEqual(sent(r), ['DeleteTweet:20']);
@@ -196,7 +196,7 @@ for (const script of SCRIPTS) {
       { id_str: '91', favorite_count: '99', retweet_count: '1', full_text: 'high likes' },      // kept by like
       { id_str: '92', favorite_count: '1', retweet_count: '99', full_text: 'high rts' },        // kept by rt
       { id_str: '93', favorite_count: '99', retweet_count: '99', full_text: 'high both' },      // kept
-      { id_str: '94', favorite_count: '0', retweet_count: '0', full_text: 'RT @x: y' },         // retweet, left alone
+      { id_str: '94', favorite_count: '0', retweet_count: '0', full_text: 'RT @x: y', retweeted_status: { id_str: '999' } },         // retweet, left alone
     ];
     const r = await runArchiveWith(script, both, ['5', '10']);
     assert.deepEqual(sent(r), ['DeleteTweet:90']);
@@ -357,5 +357,52 @@ for (const script of SCRIPTS) {
     const r = await runArchiveWith(script, CONTENT, ['', '']);
     // With everything off, every entry (retweet included) is deleted.
     assert.deepEqual(sent(r), ['60', '61', '62', '63', '64', '65', '66', '67'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: a null entry in tweets.js does not crash the run`, async () => {
+    // A hand-edited or truncated archive can contain a literal null entry.
+    const withNull = [
+      { tweet: { id_str: '100', full_text: 'ok' } },
+      null,
+      { tweet: { id_str: '101', full_text: 'ok too' } },
+    ];
+    const r = await run(script, {
+      archive: true,
+      file: `window.YTD.tweets.part0 = ${JSON.stringify(withNull)}`,
+      answers: ['', ''],
+    });
+    assert.deepEqual(sent(r), ['DeleteTweet:100', 'DeleteTweet:101']);
+  });
+
+  test(`${script} archive: an original tweet whose text starts "RT @" is not treated as a retweet`, async () => {
+    // Native retweets have retweeted_status; the old text heuristic matched this
+    // original tweet too and silently exempted it from every filter.
+    const originals = [
+      { id_str: '110', full_text: 'RT @nytimes: this headline', entities: { user_mentions: [{ screen_name: 'nytimes' }] } },
+      { id_str: '111', full_text: 'ordinary', retweeted_status: { id_str: '999' } },
+    ];
+    // Mention filter on: the original (with a mention) is deleted; the real retweet is spared.
+    const r = await runArchiveWith(script, originals, ['', ''], [true]);
+    assert.deepEqual(sent(r), ['DeleteTweet:110']);
+  });
+
+  test(`${script} archive: regex accepts /pattern/flags literal form`, async () => {
+    // Literal /^lin/ should behave like the bare pattern (case insensitive is forced).
+    const r = await runArchiveWith(script, TEXTS, ['', '', '', '', '/^lin/']);
+    assert.deepEqual(sent(r), ['DeleteTweet:32']);
+  });
+
+  test(`${script} archive: regex /pattern/i literal is honored`, async () => {
+    const r = await runArchiveWith(script, TEXTS, ['', '', '', '', '/WEDDING/i']);
+    assert.deepEqual(sent(r), ['DeleteTweet:33']);
+  });
+
+  test(`${script} archive: inverted date range is rejected and re-asked`, async () => {
+    // after=2024-01-01, before=2020-01-01: empty range. Alert, then re-ask both.
+    const r = await runArchiveWith(script, DATED,
+      ['', '', '', '', '', '', '2020-01-01', '2024-01-01', '2024-01-01', '2020-01-01']);
+    // Final pair: before=2024-01-01, after=2020-01-01 keeps tweets in [2020-01-01, 2024-01-01).
+    assert.deepEqual(sent(r), ['DeleteTweet:51', 'DeleteTweet:52']);
+    assert.ok(r.alerts.some((a) => /on or after Before/.test(a)), 'inversion alert fired');
   });
 }
