@@ -1106,7 +1106,7 @@
         const tweet = readTweet(article, me);
         if (!tweet) continue;
         readAny = true;
-        if (done.has(tweet.id)) fade(article); // X may have drawn it again
+        if (done.has(tweet.id) && !DRY_RUN) fade(article); // X may have drawn it again
         if (processed.has(tweet.id)) continue;
         // The like filter needs the count; on the older page it appears with the action bar.
         if (FILTERS.minLikes !== null && tweet.mine && tweet.likes === undefined) continue;
@@ -1143,7 +1143,9 @@
         }
         if (r.ok || r.gone) {
           done.add(tweet.id);
-          fade(article);
+          // In dry run no delete was actually sent, so leaving the article at
+          // full opacity keeps the page's "deleted" cue honest.
+          if (!DRY_RUN) fade(article);
         }
         // Log the first result right away (so you know it started), then every 10 items.
         if (++actions === 1 || actions % 10 === 0) logStats();

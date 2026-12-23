@@ -201,6 +201,18 @@ for (const script of SCRIPTS) {
     assert.deepEqual(r.after, []);
   });
 
+  test(`${script} new page: dry run sends no delete requests but shows the banner and the stats marker`, async () => {
+    const r = await run(script, { ...mixedTab(), answers: [''], dryRun: true });
+    assert.deepEqual(r.calls, []);
+    assert.ok(r.logs.some((l) => /DRY RUN/.test(l.text)), 'banner logged');
+    assert.ok(r.logs.some((l) => /dry run, no delete requests were sent/.test(l.text)), 'stats marker logged');
+  });
+
+  test(`${script} new page: dry run does not fade articles on the page`, async () => {
+    const r = await run(script, { ...mixedTab(), answers: [''], dryRun: true, after: fadedKeys });
+    assert.deepEqual(r.after, []);
+  });
+
   test(`${script} new page: warns once when no tweet can be read`, async () => {
     const r = await run(script, {
       html: newPage([newTweet({ key: 'a', id: '111' }), newTweet({ key: 'b', id: '112' })]),
