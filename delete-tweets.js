@@ -45,6 +45,9 @@
  *       - "after"  YYYY-MM-DD: delete only tweets dated on or after this day.
  *       - Set both to delete only tweets inside the range.
  *       - Empty or Cancel on either: that side of the range is off.
+ *     - a LINK FILTER: OK to delete only tweets with at least one link; Cancel for no filter.
+ *     - a MEDIA FILTER: OK to delete only tweets with a photo, GIF or video; Cancel for no filter.
+ *     - a QUOTE FILTER: OK to delete only quote tweets; Cancel for no filter.
  *     With every filter off, every tweet in the archive is deleted. With any filter
  *     on, retweets are left alone.
  *
@@ -109,6 +112,13 @@
   //   after       ms timestamp (UTC midnight): delete only tweets dated at or
   //               after this instant. null: no filter. Archive-only. Set both
   //               to delete only tweets inside [after, before).
+  //   hasLink     true: delete only tweets with a non-empty entities.urls.
+  //               null: no filter. Archive-only.
+  //   hasMedia    true: delete only tweets with a photo, GIF or video
+  //               (extended_entities.media or entities.media non-empty).
+  //               null: no filter. Archive-only.
+  //   isQuote     true: delete only quote tweets (is_quote_status true or
+  //               quoted_status_id_str set). null: no filter. Archive-only.
   const FILTERS = {
     minLikes: null,
     hasMention: null,
@@ -117,6 +127,9 @@
     replyKind: null,
     before: null,
     after: null,
+    hasLink: null,
+    hasMedia: null,
+    isQuote: null,
   };
   // =================================================================
 
@@ -178,6 +191,24 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no lower date limit.',
     badDate: (text) => `"${text}" is not a valid YYYY-MM-DD date.\n\n`,
+    hasLinkQuestion:
+      'Link filter\n\n' +
+      'Delete only tweets with at least one link?\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'OK: only tweets with a link are deleted.\n' +
+      'Cancel: no link filter.',
+    hasMediaQuestion:
+      'Media filter\n\n' +
+      'Delete only tweets with a photo, GIF or video?\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'OK: only tweets with media are deleted.\n' +
+      'Cancel: no media filter.',
+    isQuoteQuestion:
+      'Quote filter\n\n' +
+      'Delete only quote tweets (tweets that embed another tweet)?\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'OK: only quote tweets are deleted.\n' +
+      'Cancel: no quote filter.',
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -201,6 +232,9 @@
       if (s.isReply) bits.push(`Reply (kept): ${s.isReply}`);
       if (s.outsideRange) bits.push(`Outside date range (kept): ${s.outsideRange}`);
       if (s.unreadableDate) bits.push(`Date unreadable (kept): ${s.unreadableDate}`);
+      if (s.noLink) bits.push(`No link (kept): ${s.noLink}`);
+      if (s.noMedia) bits.push(`No media (kept): ${s.noMedia}`);
+      if (s.notQuote) bits.push(`Not a quote (kept): ${s.notQuote}`);
       return ' | ' + bits.join(' | ');
     },
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
@@ -219,6 +253,9 @@
       if (s.isReply) extras.push(`${s.isReply} replies kept`);
       if (s.outsideRange) extras.push(`${s.outsideRange} outside the date range kept`);
       if (s.unreadableDate) extras.push(`${s.unreadableDate} without a readable date kept`);
+      if (s.noLink) extras.push(`${s.noLink} without a link kept`);
+      if (s.noMedia) extras.push(`${s.noMedia} without media kept`);
+      if (s.notQuote) extras.push(`${s.notQuote} non-quote tweets kept`);
       if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
       extras.push(`${s.skippedRetweets} retweets left alone`);
       const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
@@ -309,6 +346,7 @@
     noTextMatch: 0, textExcluded: 0, // text filters
     notReply: 0, isReply: 0, // reply filter
     outsideRange: 0, unreadableDate: 0, // date range filter
+    noLink: 0, noMedia: 0, notQuote: 0, // content type filters
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
@@ -316,7 +354,8 @@
   const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true
     || FILTERS.textContains !== null || FILTERS.textExcludes !== null
     || FILTERS.replyKind !== null
-    || FILTERS.before !== null || FILTERS.after !== null;
+    || FILTERS.before !== null || FILTERS.after !== null
+    || FILTERS.hasLink === true || FILTERS.hasMedia === true || FILTERS.isQuote === true;
 
   // Short human description of the active filter(s), for log and prompt lines.
   const filterLabel = () => {
@@ -329,6 +368,9 @@
     if (FILTERS.replyKind === 'originals') parts.push('that are not replies');
     if (FILTERS.after !== null) parts.push(`dated ${formatDate(FILTERS.after)} or later`);
     if (FILTERS.before !== null) parts.push(`dated before ${formatDate(FILTERS.before)}`);
+    if (FILTERS.hasLink === true) parts.push('with a link');
+    if (FILTERS.hasMedia === true) parts.push('with media');
+    if (FILTERS.isQuote === true) parts.push('that are quote tweets');
     return parts.join(' and ');
   };
 
@@ -418,6 +460,9 @@
   //   'isReply'          reply filter is 'originals' and the tweet is a reply
   //   'outsideRange'     date range on and the tweet is outside it
   //   'unreadableDate'   date range on and the tweet's created_at won't parse
+  //   'noLink'           link filter on and the tweet has no url entities
+  //   'noMedia'          media filter on and the tweet has no media entities
+  //   'notQuote'         quote filter on and the tweet is not a quote tweet
   function keep(t) {
     if (!anyFilter()) return { delete: true };
 
@@ -456,6 +501,21 @@
       if (Number.isNaN(created)) return { delete: false, reason: 'unreadableDate' };
       if (FILTERS.before !== null && created >= FILTERS.before) return { delete: false, reason: 'outsideRange' };
       if (FILTERS.after !== null && created < FILTERS.after) return { delete: false, reason: 'outsideRange' };
+    }
+
+    if (FILTERS.hasLink === true) {
+      const urls = t.entities?.urls;
+      if (!Array.isArray(urls) || urls.length === 0) return { delete: false, reason: 'noLink' };
+    }
+
+    if (FILTERS.hasMedia === true) {
+      const media = t.extended_entities?.media ?? t.entities?.media;
+      if (!Array.isArray(media) || media.length === 0) return { delete: false, reason: 'noMedia' };
+    }
+
+    if (FILTERS.isQuote === true) {
+      const quote = t.is_quote_status === true || t.is_quote_status === 'true' || !!t.quoted_status_id_str;
+      if (!quote) return { delete: false, reason: 'notQuote' };
     }
 
     return { delete: true };
@@ -598,6 +658,9 @@
     FILTERS.replyKind = askReplyKind();
     FILTERS.before = askDate(say.beforeDateQuestion);
     FILTERS.after = askDate(say.afterDateQuestion);
+    FILTERS.hasLink = confirm(say.hasLinkQuestion) ? true : null;
+    FILTERS.hasMedia = confirm(say.hasMediaQuestion) ? true : null;
+    FILTERS.isQuote = confirm(say.isQuoteQuestion) ? true : null;
 
     let tweets = all;
     if (!anyFilter()) {
@@ -617,6 +680,9 @@
         else if (d.reason === 'isReply') stats.isReply++;
         else if (d.reason === 'outsideRange') stats.outsideRange++;
         else if (d.reason === 'unreadableDate') stats.unreadableDate++;
+        else if (d.reason === 'noLink') stats.noLink++;
+        else if (d.reason === 'noMedia') stats.noMedia++;
+        else if (d.reason === 'notQuote') stats.notQuote++;
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }

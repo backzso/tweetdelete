@@ -56,6 +56,18 @@ const DATED = [
   { id_str: '55', full_text: 'RT @x: y', created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
 ];
 
+// Tweets built to exercise the link / media / quote filters.
+const CONTENT = [
+  { id_str: '60', full_text: 'plain' },
+  { id_str: '61', full_text: 'with link', entities: { urls: [{ url: 'https://t.co/x' }] } },
+  { id_str: '62', full_text: 'empty urls', entities: { urls: [] } },
+  { id_str: '63', full_text: 'photo', extended_entities: { media: [{ type: 'photo' }] } },
+  { id_str: '64', full_text: 'legacy media', entities: { media: [{ type: 'photo' }] } },
+  { id_str: '65', full_text: 'quote via flag', is_quote_status: true },
+  { id_str: '66', full_text: 'quote via id', quoted_status_id_str: '12345' },
+  { id_str: '67', full_text: 'RT @x: link', entities: { urls: [{ url: 'https://t.co/y' }] } },
+];
+
 const runArchive = (script, answers, filterConfirms = []) =>
   run(script, { archive: true, file: archiveFile(TWEETS), answers, filterConfirms });
 const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
@@ -94,7 +106,9 @@ for (const script of SCRIPTS) {
   test(`${script} archive: like question comes after the file is chosen, mention and text questions after it`, async () => {
     const r = await runArchive(script, ['']);
     assert.deepEqual(r.events, [
-      'confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt', 'prompt', 'prompt', 'prompt',
+      'confirm', 'file', 'prompt', 'confirm',
+      'prompt', 'prompt', 'prompt', 'prompt', 'prompt',
+      'confirm', 'confirm', 'confirm',
     ]);
   });
 
@@ -236,5 +250,34 @@ for (const script of SCRIPTS) {
   test(`${script} archive: date filter empty answer leaves that side off`, async () => {
     const r = await runArchiveWith(script, DATED, ['', '', '', '', '']);
     assert.deepEqual(sent(r), ['50', '51', '52', '53', '54', '55'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  // filterConfirms order after the mode confirm: [mention, link, media, quote].
+  test(`${script} archive: link filter deletes only tweets with a non-empty urls list`, async () => {
+    const r = await runArchiveWith(script, CONTENT, [''], [false, true, false, false]);
+    // 67 is a retweet, left alone when any filter is on.
+    assert.deepEqual(sent(r), ['DeleteTweet:61']);
+  });
+
+  test(`${script} archive: media filter accepts extended_entities or legacy entities.media`, async () => {
+    const r = await runArchiveWith(script, CONTENT, [''], [false, false, true, false]);
+    assert.deepEqual(sent(r), ['DeleteTweet:63', 'DeleteTweet:64']);
+  });
+
+  test(`${script} archive: quote filter accepts is_quote_status or quoted_status_id_str`, async () => {
+    const r = await runArchiveWith(script, CONTENT, [''], [false, false, false, true]);
+    assert.deepEqual(sent(r), ['DeleteTweet:65', 'DeleteTweet:66']);
+  });
+
+  test(`${script} archive: link, media and quote filters combine (AND)`, async () => {
+    // No tweet has link AND media AND is a quote -> nothing is sent.
+    const r = await runArchiveWith(script, CONTENT, [''], [false, true, true, true]);
+    assert.deepEqual(sent(r), []);
+  });
+
+  test(`${script} archive: declining the content type filters leaves behavior unchanged`, async () => {
+    const r = await runArchiveWith(script, CONTENT, ['']);
+    // With everything off, every entry (retweet included) is deleted.
+    assert.deepEqual(sent(r), ['60', '61', '62', '63', '64', '65', '66', '67'].map((id) => `DeleteTweet:${id}`));
   });
 }
