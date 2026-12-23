@@ -40,6 +40,11 @@
  *       - "r": only replies are deleted (tweets that answer another tweet).
  *       - "o": only originals are deleted (standalone tweets).
  *       - empty or Cancel: no reply filter.
+ *     - a DATE RANGE (two questions, before and after):
+ *       - "before" YYYY-MM-DD: delete only tweets dated before this day.
+ *       - "after"  YYYY-MM-DD: delete only tweets dated on or after this day.
+ *       - Set both to delete only tweets inside the range.
+ *       - Empty or Cancel on either: that side of the range is off.
  *     With every filter off, every tweet in the archive is deleted. With any filter
  *     on, retweets are left alone.
  *
@@ -99,12 +104,19 @@
   //   replyKind   'replies': delete only tweets that are replies (have an
   //               in_reply_to_status_id_str). 'originals': delete only tweets
   //               that are NOT replies. null: no filter. Archive-only.
+  //   before      ms timestamp (UTC midnight): delete only tweets dated before
+  //               this instant. null: no filter. Archive-only.
+  //   after       ms timestamp (UTC midnight): delete only tweets dated at or
+  //               after this instant. null: no filter. Archive-only. Set both
+  //               to delete only tweets inside [after, before).
   const FILTERS = {
     minLikes: null,
     hasMention: null,
     textContains: null,
     textExcludes: null,
     replyKind: null,
+    before: null,
+    after: null,
   };
   // =================================================================
 
@@ -153,6 +165,19 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty (or press Cancel) for no reply filter.',
     replyKindInvalid: (text) => `"${text}" is not R or O.\n\n`,
+    beforeDateQuestion:
+      'Date range: BEFORE\n\n' +
+      'Delete only tweets dated before this day (UTC), format YYYY-MM-DD.\n' +
+      'Example: 2020-01-01 deletes tweets from 2019 and earlier.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no upper date limit.',
+    afterDateQuestion:
+      'Date range: AFTER\n\n' +
+      'Delete only tweets dated on or after this day (UTC), format YYYY-MM-DD.\n' +
+      'Example: 2020-01-01 deletes tweets from 2020 onwards.\n' +
+      'Retweets are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no lower date limit.',
+    badDate: (text) => `"${text}" is not a valid YYYY-MM-DD date.\n\n`,
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
@@ -174,6 +199,8 @@
       if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
       if (s.notReply) bits.push(`Not a reply (kept): ${s.notReply}`);
       if (s.isReply) bits.push(`Reply (kept): ${s.isReply}`);
+      if (s.outsideRange) bits.push(`Outside date range (kept): ${s.outsideRange}`);
+      if (s.unreadableDate) bits.push(`Date unreadable (kept): ${s.unreadableDate}`);
       return ' | ' + bits.join(' | ');
     },
     pickArchive: '📂 Select your archive\'s data/tweets.js file...',
@@ -190,6 +217,8 @@
       if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
       if (s.notReply) extras.push(`${s.notReply} non-replies kept`);
       if (s.isReply) extras.push(`${s.isReply} replies kept`);
+      if (s.outsideRange) extras.push(`${s.outsideRange} outside the date range kept`);
+      if (s.unreadableDate) extras.push(`${s.unreadableDate} without a readable date kept`);
       if (s.unreadable) extras.push(`${s.unreadable} without a like count kept`);
       extras.push(`${s.skippedRetweets} retweets left alone`);
       const likesNote = f.minLikes !== null ? ' Like counts are from the day you downloaded the archive.' : '';
@@ -279,13 +308,15 @@
     noMention: 0, // mention filter
     noTextMatch: 0, textExcluded: 0, // text filters
     notReply: 0, isReply: 0, // reply filter
+    outsideRange: 0, unreadableDate: 0, // date range filter
   };
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
   const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true
     || FILTERS.textContains !== null || FILTERS.textExcludes !== null
-    || FILTERS.replyKind !== null;
+    || FILTERS.replyKind !== null
+    || FILTERS.before !== null || FILTERS.after !== null;
 
   // Short human description of the active filter(s), for log and prompt lines.
   const filterLabel = () => {
@@ -296,6 +327,8 @@
     if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
     if (FILTERS.replyKind === 'replies') parts.push('that are replies');
     if (FILTERS.replyKind === 'originals') parts.push('that are not replies');
+    if (FILTERS.after !== null) parts.push(`dated ${formatDate(FILTERS.after)} or later`);
+    if (FILTERS.before !== null) parts.push(`dated before ${formatDate(FILTERS.before)}`);
     return parts.join(' and ');
   };
 
@@ -383,6 +416,8 @@
   //   'textExcluded'     text excludes filter on and the text contains it
   //   'notReply'         reply filter is 'replies' and the tweet is not a reply
   //   'isReply'          reply filter is 'originals' and the tweet is a reply
+  //   'outsideRange'     date range on and the tweet is outside it
+  //   'unreadableDate'   date range on and the tweet's created_at won't parse
   function keep(t) {
     if (!anyFilter()) return { delete: true };
 
@@ -414,6 +449,13 @@
       const isReply = !!t.in_reply_to_status_id_str;
       if (FILTERS.replyKind === 'replies' && !isReply) return { delete: false, reason: 'notReply' };
       if (FILTERS.replyKind === 'originals' && isReply) return { delete: false, reason: 'isReply' };
+    }
+
+    if (FILTERS.before !== null || FILTERS.after !== null) {
+      const created = Date.parse(t.created_at ?? '');
+      if (Number.isNaN(created)) return { delete: false, reason: 'unreadableDate' };
+      if (FILTERS.before !== null && created >= FILTERS.before) return { delete: false, reason: 'outsideRange' };
+      if (FILTERS.after !== null && created < FILTERS.after) return { delete: false, reason: 'outsideRange' };
     }
 
     return { delete: true };
@@ -451,6 +493,33 @@
     if (answer === null) return null;
     const trimmed = answer.trim();
     return trimmed === '' ? null : trimmed;
+  }
+
+  // Parses a YYYY-MM-DD string to a UTC-midnight ms timestamp, or null if invalid.
+  // Rejects values like 2020-02-31 that JS's Date would otherwise silently roll forward.
+  function parseIsoDate(text) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+    const ms = Date.parse(`${text}T00:00:00Z`);
+    if (Number.isNaN(ms)) return null;
+    const d = new Date(ms);
+    const [y, m, day] = text.split('-').map(Number);
+    if (d.getUTCFullYear() !== y || d.getUTCMonth() + 1 !== m || d.getUTCDate() !== day) return null;
+    return ms;
+  }
+  const formatDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+  // Asks for a YYYY-MM-DD cutoff. Returns a ms timestamp (filter on) or null (off).
+  function askDate(question) {
+    let note = '';
+    while (true) {
+      const answer = prompt(note + question, '');
+      if (answer === null) return null;
+      const text = answer.trim();
+      if (text === '') return null;
+      const parsed = parseIsoDate(text);
+      if (parsed !== null) return parsed;
+      note = say.badDate(text);
+    }
   }
 
   // Asks whether to limit deletion to replies or originals.
@@ -527,6 +596,8 @@
     FILTERS.textContains = askText(say.textContainsQuestion);
     FILTERS.textExcludes = askText(say.textExcludesQuestion);
     FILTERS.replyKind = askReplyKind();
+    FILTERS.before = askDate(say.beforeDateQuestion);
+    FILTERS.after = askDate(say.afterDateQuestion);
 
     let tweets = all;
     if (!anyFilter()) {
@@ -544,6 +615,8 @@
         else if (d.reason === 'textExcluded') stats.textExcluded++;
         else if (d.reason === 'notReply') stats.notReply++;
         else if (d.reason === 'isReply') stats.isReply++;
+        else if (d.reason === 'outsideRange') stats.outsideRange++;
+        else if (d.reason === 'unreadableDate') stats.unreadableDate++;
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }

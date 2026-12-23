@@ -45,6 +45,17 @@ const REPLIES = [
   { id_str: '44', full_text: 'RT @x: hi' }, // retweet, left alone when any filter on
 ];
 
+// Tweets built to exercise the date range filter. created_at is the exact format
+// the real X archive ships (Twitter's %a %b %d %H:%M:%S %z %Y).
+const DATED = [
+  { id_str: '50', full_text: 'old one',  created_at: 'Sat Jan 02 12:00:00 +0000 2016' },
+  { id_str: '51', full_text: 'early 20', created_at: 'Wed Jan 01 00:00:00 +0000 2020' },
+  { id_str: '52', full_text: 'mid 22',   created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
+  { id_str: '53', full_text: 'late 24',  created_at: 'Tue Dec 31 23:59:59 +0000 2024' },
+  { id_str: '54', full_text: 'no date' }, // created_at missing: unreadable
+  { id_str: '55', full_text: 'RT @x: y', created_at: 'Sat Jul 02 10:00:00 +0000 2022' },
+];
+
 const runArchive = (script, answers, filterConfirms = []) =>
   run(script, { archive: true, file: archiveFile(TWEETS), answers, filterConfirms });
 const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
@@ -82,7 +93,9 @@ for (const script of SCRIPTS) {
 
   test(`${script} archive: like question comes after the file is chosen, mention and text questions after it`, async () => {
     const r = await runArchive(script, ['']);
-    assert.deepEqual(r.events, ['confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt', 'prompt']);
+    assert.deepEqual(r.events, [
+      'confirm', 'file', 'prompt', 'confirm', 'prompt', 'prompt', 'prompt', 'prompt', 'prompt',
+    ]);
   });
 
   test(`${script} archive: declining the mention filter leaves behavior unchanged`, async () => {
@@ -192,5 +205,36 @@ for (const script of SCRIPTS) {
   test(`${script} archive: reply filter empty answer leaves it off`, async () => {
     const r = await runArchiveWith(script, REPLIES, ['', '', '', '']);
     assert.deepEqual(sent(r), ['40', '41', '42', '43', '44'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: before date filter keeps tweets dated on or after the cutoff`, async () => {
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2022-01-01']);
+    // id 54 has no date (unreadable, kept); id 55 is a retweet (left alone).
+    assert.deepEqual(sent(r), ['DeleteTweet:50', 'DeleteTweet:51']);
+  });
+
+  test(`${script} archive: after date filter keeps tweets dated before the cutoff`, async () => {
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '2022-01-01']);
+    assert.deepEqual(sent(r), ['DeleteTweet:52', 'DeleteTweet:53']);
+  });
+
+  test(`${script} archive: date range combines before and after`, async () => {
+    // Keep only tweets in [2020-01-01, 2024-01-01).
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2024-01-01', '2020-01-01']);
+    assert.deepEqual(sent(r), ['DeleteTweet:51', 'DeleteTweet:52']);
+  });
+
+  test(`${script} archive: date filter asks again on invalid input`, async () => {
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2020/01/01', '2020-02-31', '2022-01-01']);
+    const beforePrompts = r.prompts.filter((p) => p.includes('BEFORE'));
+    assert.equal(beforePrompts.length, 3);
+    assert.match(beforePrompts[1], /2020\/01\/01/);
+    assert.match(beforePrompts[2], /2020-02-31/);
+    assert.deepEqual(sent(r), ['DeleteTweet:50', 'DeleteTweet:51']);
+  });
+
+  test(`${script} archive: date filter empty answer leaves that side off`, async () => {
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '']);
+    assert.deepEqual(sent(r), ['50', '51', '52', '53', '54', '55'].map((id) => `DeleteTweet:${id}`));
   });
 }
