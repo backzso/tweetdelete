@@ -18,6 +18,7 @@ async function run(script, {
   archive = false, // answer to the first dialog: true = archive mode, false = timeline mode
   answers = [], // answers to the like question, in order; null = Cancel
   filterConfirms = [], // booleans, answers to any filter confirm dialog after the mode one
+  dryRun = false, // true: run the script with DRY_RUN = true (no API calls are sent)
   file = null, // text of the tweets.js file picked in archive mode
   setup = null, // (window) => void, runs before the script
   onScroll = null, // (window) => void, runs on every scroll the script makes
@@ -77,7 +78,12 @@ async function run(script, {
 
   setup?.(window);
 
-  const source = fs.readFileSync(path.join(ROOT, script), 'utf8');
+  let source = fs.readFileSync(path.join(ROOT, script), 'utf8');
+  if (dryRun) {
+    const sentinel = 'const DRY_RUN = false;';
+    if (!source.includes(sentinel)) throw new Error(`${script}: DRY_RUN sentinel not found for patching`);
+    source = source.replace(sentinel, 'const DRY_RUN = true;');
+  }
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${script} did not finish within 10 s`)), 10000);

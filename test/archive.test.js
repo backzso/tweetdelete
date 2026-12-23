@@ -94,6 +94,21 @@ for (const script of SCRIPTS) {
     assert.deepEqual(sent(r), ['DeleteTweet:20']);
   });
 
+  test(`${script} archive: dry run sends no delete requests but shows the banner and the summary`, async () => {
+    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: [''], dryRun: true });
+    assert.deepEqual(r.calls, []);
+    assert.ok(r.logs.some((l) => /DRY RUN/.test(l.text)), 'banner logged');
+    assert.ok(r.logs.some((l) => /dry run, no delete requests were sent/.test(l.text)), 'stats marker logged');
+    assert.ok(r.logs.some((l) => /Found 7 entries/.test(l.text)), 'pre-run summary logged');
+  });
+
+  test(`${script} archive: dry run with a filter counts what would be deleted`, async () => {
+    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: ['5'], dryRun: true });
+    assert.deepEqual(r.calls, []);
+    // UNDER_5 has 3 tweets; stats.deleted is bumped for every would-be delete.
+    assert.ok(r.logs.some((l) => /Deleted: 3 /.test(l.text)), 'final stats reports 3 would-be deletes');
+  });
+
   test(`${script} archive: cancel at the like question skips the mention question`, async () => {
     const r = await runArchive(script, [null], [true]);
     assert.deepEqual(r.events, ['confirm', 'file', 'prompt']);

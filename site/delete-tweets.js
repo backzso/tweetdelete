@@ -39,6 +39,11 @@
  *  Preparing the archive can take a few hours. Once ready, download and unzip
  *  it, then select the data/tweets.js file when this script asks for it.
  *
+ *  DRY RUN:
+ *  To see what the script would delete without actually deleting anything, set
+ *  DRY_RUN = true in the SETTINGS block below. The console shows the same per-tweet
+ *  and summary lines, but no delete request is sent.
+ *
  *  Rate limits are enforced server-side per account and cannot be bypassed.
  *  When the limit is hit the script reads X's x-rate-limit-reset header and
  *  waits exactly until the window resets, then resumes automatically.
@@ -60,6 +65,7 @@
   const MAX_IDLE_SCROLLS = 12;   // stop after this many scrolls with no new tweets
   const X_CLIENT_TRANSACTION_ID = ''; // fill in only if you get 404/403 (see note above)
   const X_CLIENT_UUID = '';           // fill in only if you get 404/403
+  const DRY_RUN = false;              // true: log what would be deleted, send no API calls
   // =================================================================
 
   // ============================ FILTERS ============================
@@ -111,9 +117,11 @@
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
     decision: (likes, deleting, url) =>
       `${deleting ? '🗑️' : '💚'} ${likes} likes, ${deleting ? 'deleting' : 'keeping'} ${url}`,
+    dryRunBanner: '🧪 DRY RUN: no tweet will actually be deleted; the counts below are what the script would delete.',
     stats: (s) =>
       `📊 Deleted: ${s.deleted} | Unretweeted: ${s.unretweeted} | ` +
       `Already gone: ${s.alreadyGone} | Failed: ${s.failed}`,
+    statsDryRun: ' - dry run, no delete requests were sent',
     statsSummary: (f, s) => {
       const bits = [];
       if (f.minLikes !== null) bits.push(`Kept (${f.minLikes}+ likes): ${s.kept}`);
@@ -301,9 +309,11 @@
   }
 
   const deleteTweet = (id) =>
-    gqlPost('VaenaVgh5q5ih7kvyVjgtg', 'DeleteTweet', { tweet_id: id, dark_request: false });
+    DRY_RUN ? Promise.resolve({ ok: true })
+      : gqlPost('VaenaVgh5q5ih7kvyVjgtg', 'DeleteTweet', { tweet_id: id, dark_request: false });
   const deleteRetweet = (id) =>
-    gqlPost('iQtK4dl5hBmXewYZuEOKVw', 'DeleteRetweet', { source_tweet_id: id, dark_request: false });
+    DRY_RUN ? Promise.resolve({ ok: true })
+      : gqlPost('iQtK4dl5hBmXewYZuEOKVw', 'DeleteRetweet', { source_tweet_id: id, dark_request: false });
 
   // ============================ FILTER DECISION ============================
   // Decide whether to delete one tweet from the archive.
@@ -372,6 +382,7 @@
   function logStats() {
     let line = say.stats(stats);
     if (anyFilter()) line += say.statsSummary(FILTERS, stats);
+    if (DRY_RUN) line += say.statsDryRun;
     console.log(line);
   }
 
@@ -428,6 +439,7 @@
       }
       console.log(say.archiveFiltered(all.length, tweets.length, filterLabel(), FILTERS, stats));
     }
+    if (DRY_RUN) console.log(say.dryRunBanner);
     console.log(say.howToStop);
 
     for (let i = 0; i < tweets.length; i++) {
@@ -558,6 +570,7 @@
     if (chosen === undefined) { console.log(say.cancelled); return; }
     FILTERS.minLikes = chosen;
     console.log(!anyFilter() ? say.startAll(myHandle) : say.startFiltered(myHandle, FILTERS.minLikes));
+    if (DRY_RUN) console.log(say.dryRunBanner);
     console.log(say.howToStop);
 
     const MAX_ATTEMPTS = 3;
