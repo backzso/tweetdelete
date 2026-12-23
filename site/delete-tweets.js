@@ -26,6 +26,9 @@
  *         deleted. Tweets with 5 or more likes stay, and retweets are left alone.
  *       - empty: no like filter.
  *       - Cancel: stop without deleting anything.
+ *     - a RETWEET-COUNT FILTER:
+ *       - a number, e.g. 10: only tweets with fewer than 10 retweets are deleted.
+ *       - empty or Cancel: no retweet-count filter.
  *     - a MENTION FILTER (asked next, unless you cancelled above):
  *       - OK: only tweets that mention another user (@handle) are deleted.
  *       - Cancel: no mention filter.
@@ -94,6 +97,9 @@
   //
   //   minLikes    number, e.g. 5: delete only tweets with fewer than 5 likes.
   //               null: no like filter (set interactively by askMinLikes()).
+  //   minRetweets number, e.g. 10: delete only tweets with fewer than 10 retweets.
+  //               null: no filter (set interactively by askMinRetweets()). Archive-only;
+  //               timelineMode does not read retweet counts.
   //   hasMention  true: delete only tweets that mention another user, i.e.
   //               those with a non-empty entities.user_mentions in the archive
   //               entry. null: no mention filter (set interactively by
@@ -121,6 +127,7 @@
   //               quoted_status_id_str set). null: no filter. Archive-only.
   const FILTERS = {
     minLikes: null,
+    minRetweets: null,
     hasMention: null,
     textContains: null,
     textExcludes: null,
@@ -152,6 +159,12 @@
       'Retweets are left alone when any filter is on.\n\n' +
       'Leave empty and press OK for no like filter.\n' +
       'Cancel: stop without deleting anything.',
+    retweetQuestion:
+      'Retweet-count filter\n\n' +
+      'Delete only tweets with fewer than how many retweets?\n' +
+      'Example: 10 deletes tweets with 0 to 9 retweets and keeps those with 10 or more.\n' +
+      'Retweets of other people are left alone when any filter is on.\n\n' +
+      'Leave empty (or press Cancel) for no retweet-count filter.',
     mentionQuestion:
       'Mention filter\n\n' +
       'Delete only tweets that mention another user (@handle)?\n' +
@@ -211,6 +224,7 @@
       'Cancel: no quote filter.',
     notWholeNumber: (text) => `"${text}" is not a whole number.\n\n`,
     zeroLikes: '0 would delete nothing: no tweet has fewer than 0 likes. To delete tweets with no likes, enter 1.\n\n',
+    zeroRetweets: '0 would delete nothing: no tweet has fewer than 0 retweets. To delete tweets with no retweets, enter 1.\n\n',
     unreadable: (url) => `❔ Like count unreadable, keeping ${url}`,
     decision: (likes, deleting, url) =>
       `${deleting ? '🗑️' : '💚'} ${likes} likes, ${deleting ? 'deleting' : 'keeping'} ${url}`,
@@ -225,6 +239,8 @@
       else if (s.kept) bits.push(`Kept: ${s.kept}`);
       bits.push(`Retweets left alone: ${s.skippedRetweets}`);
       if (s.unreadable) bits.push(`Like count unreadable (kept): ${s.unreadable}`);
+      if (f.minRetweets !== null && s.keptRetweets) bits.push(`Kept (${f.minRetweets}+ retweets): ${s.keptRetweets}`);
+      if (s.unreadableRetweets) bits.push(`Retweet count unreadable (kept): ${s.unreadableRetweets}`);
       if (s.noMention) bits.push(`No mention (kept): ${s.noMention}`);
       if (s.noTextMatch) bits.push(`No text match (kept): ${s.noTextMatch}`);
       if (s.textExcluded) bits.push(`Text excluded (kept): ${s.textExcluded}`);
@@ -246,6 +262,8 @@
     archiveFiltered: (total, count, label, f, s) => {
       const extras = [];
       if (s.kept) extras.push(`${s.kept} kept`);
+      if (s.keptRetweets) extras.push(`${s.keptRetweets} with enough retweets kept`);
+      if (s.unreadableRetweets) extras.push(`${s.unreadableRetweets} without a retweet count kept`);
       if (s.noMention) extras.push(`${s.noMention} without a mention kept`);
       if (s.noTextMatch) extras.push(`${s.noTextMatch} without the text kept`);
       if (s.textExcluded) extras.push(`${s.textExcluded} containing the excluded text kept`);
@@ -342,6 +360,7 @@
     deleted: 0, unretweeted: 0, alreadyGone: 0, failed: 0,
     kept: 0, skippedRetweets: 0, // filters
     unreadable: 0, // like filter
+    keptRetweets: 0, unreadableRetweets: 0, // retweet-count filter
     noMention: 0, // mention filter
     noTextMatch: 0, textExcluded: 0, // text filters
     notReply: 0, isReply: 0, // reply filter
@@ -351,7 +370,8 @@
   let adaptiveDelay = DELETE_DELAY_MS; // updated from response headers when SMOOTH_PACING is on
 
   // Whether any filter is currently narrowing what gets deleted.
-  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.hasMention === true
+  const anyFilter = () => FILTERS.minLikes !== null || FILTERS.minRetweets !== null
+    || FILTERS.hasMention === true
     || FILTERS.textContains !== null || FILTERS.textExcludes !== null
     || FILTERS.replyKind !== null
     || FILTERS.before !== null || FILTERS.after !== null
@@ -361,6 +381,7 @@
   const filterLabel = () => {
     const parts = [];
     if (FILTERS.minLikes !== null) parts.push(`fewer than ${FILTERS.minLikes} likes`);
+    if (FILTERS.minRetweets !== null) parts.push(`fewer than ${FILTERS.minRetweets} retweets`);
     if (FILTERS.hasMention === true) parts.push('mentioning another user');
     if (FILTERS.textContains !== null) parts.push(`containing "${FILTERS.textContains}"`);
     if (FILTERS.textExcludes !== null) parts.push(`not containing "${FILTERS.textExcludes}"`);
@@ -453,6 +474,8 @@
   //   'retweet'          a retweet, left alone while any filter is on
   //   'unreadableLikes'  like count missing or not a whole number (kept)
   //   'kept'             like count is at or above the threshold
+  //   'keptRetweets'     retweet count is at or above the threshold
+  //   'unreadableRetweets' retweet count missing or not a whole number (kept)
   //   'noMention'        mention filter on and the tweet mentions nobody
   //   'noTextMatch'      text contains filter on and the text does not contain it
   //   'textExcluded'     text excludes filter on and the text contains it
@@ -473,6 +496,12 @@
       const likes = toCount(t.favorite_count);
       if (likes === null) return { delete: false, reason: 'unreadableLikes' };
       if (likes >= FILTERS.minLikes) return { delete: false, reason: 'kept' };
+    }
+
+    if (FILTERS.minRetweets !== null) {
+      const rts = toCount(t.retweet_count);
+      if (rts === null) return { delete: false, reason: 'unreadableRetweets' };
+      if (rts >= FILTERS.minRetweets) return { delete: false, reason: 'keptRetweets' };
     }
 
     if (FILTERS.hasMention === true) {
@@ -535,6 +564,26 @@
         note = say.notWholeNumber(text);
       } else if (Number(text) === 0) {
         note = say.zeroLikes;
+      } else {
+        return Number(text);
+      }
+    }
+  }
+
+  // Asks for the retweet-count threshold. Returns a number, or null (no filter:
+  // empty answer or Cancel). Unlike askMinLikes, cancel here means "no filter",
+  // not "abort the run" (the like question above already provides the abort path).
+  function askMinRetweets() {
+    let note = '';
+    while (true) {
+      const answer = prompt(note + say.retweetQuestion, '');
+      if (answer === null) return null;
+      const text = answer.trim();
+      if (text === '') return null;
+      if (!/^\d+$/.test(text)) {
+        note = say.notWholeNumber(text);
+      } else if (Number(text) === 0) {
+        note = say.zeroRetweets;
       } else {
         return Number(text);
       }
@@ -652,6 +701,7 @@
     const chosenLikes = askMinLikes();
     if (chosenLikes === undefined) { console.log(say.cancelled); return; }
     FILTERS.minLikes = chosenLikes;
+    FILTERS.minRetweets = askMinRetweets();
     FILTERS.hasMention = askHasMention();
     FILTERS.textContains = askText(say.textContainsQuestion);
     FILTERS.textExcludes = askText(say.textExcludesQuestion);
@@ -673,6 +723,8 @@
         if (d.reason === 'retweet') stats.skippedRetweets++;
         else if (d.reason === 'unreadableLikes') stats.unreadable++;
         else if (d.reason === 'kept') stats.kept++;
+        else if (d.reason === 'keptRetweets') stats.keptRetweets++;
+        else if (d.reason === 'unreadableRetweets') stats.unreadableRetweets++;
         else if (d.reason === 'noMention') stats.noMention++;
         else if (d.reason === 'noTextMatch') stats.noTextMatch++;
         else if (d.reason === 'textExcluded') stats.textExcluded++;

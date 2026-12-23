@@ -15,6 +15,16 @@ const TWEETS = [
 ];
 const UNDER_5 = ['DeleteTweet:1', 'DeleteTweet:2', 'DeleteTweet:7'];
 
+// Tweets built to exercise the retweet-count filter.
+const RTS = [
+  { id_str: '80', full_text: 'none', retweet_count: '0' },
+  { id_str: '81', full_text: 'few', retweet_count: '9' },
+  { id_str: '82', full_text: 'ten', retweet_count: '10' },
+  { id_str: '83', full_text: 'many', retweet_count: 42 }, // stored as a number
+  { id_str: '84', full_text: 'no rt count' },             // retweet_count missing
+  { id_str: '85', full_text: 'RT @x: y', retweet_count: '0' }, // retweet, left alone when any filter on
+];
+
 // Tweets built to exercise entities.user_mentions. Likes are irrelevant here (no like filter).
 const MENTIONS = [
   { id_str: '10', full_text: 'plain tweet' },                                                        // no entities
@@ -75,22 +85,22 @@ const runArchiveWith = (script, tweets, answers, filterConfirms = []) =>
 
 for (const script of SCRIPTS) {
   test(`${script} archive: no filter deletes every entry`, async () => {
-    const r = await runArchive(script, ['']);
+    const r = await runArchive(script, ['', '']);
     assert.deepEqual(sent(r), ['1', '2', '3', '4', '5', '6', '7'].map((id) => `DeleteTweet:${id}`));
   });
 
   test(`${script} archive: filter 5 deletes only own tweets under 5 likes`, async () => {
-    const r = await runArchive(script, ['5']);
+    const r = await runArchive(script, ['5', '']);
     assert.deepEqual(sent(r), UNDER_5);
   });
 
   test(`${script} archive: threshold with spaces is accepted`, async () => {
-    const r = await runArchive(script, [' 5 ']);
+    const r = await runArchive(script, [' 5 ', '']);
     assert.deepEqual(sent(r), UNDER_5);
   });
 
   test(`${script} archive: invalid input asks again`, async () => {
-    const r = await runArchive(script, ['abc', '0', '5']);
+    const r = await runArchive(script, ['abc', '0', '5', '']);
     const likePrompts = r.prompts.filter((p) => p.includes('Like filter'));
     assert.equal(likePrompts.length, 3);
     assert.match(likePrompts[1], /abc/);
@@ -104,26 +114,26 @@ for (const script of SCRIPTS) {
   });
 
   test(`${script} archive: like question comes after the file is chosen, mention and text questions after it`, async () => {
-    const r = await runArchive(script, ['']);
+    const r = await runArchive(script, ['', '']);
     assert.deepEqual(r.events, [
-      'confirm', 'file', 'prompt', 'confirm',
+      'confirm', 'file', 'prompt', 'prompt', 'confirm',
       'prompt', 'prompt', 'prompt', 'prompt', 'prompt',
       'confirm', 'confirm', 'confirm',
     ]);
   });
 
   test(`${script} archive: declining the mention filter leaves behavior unchanged`, async () => {
-    const r = await runArchive(script, [''], [false]);
+    const r = await runArchive(script, ['', ''], [false]);
     assert.deepEqual(sent(r), ['1', '2', '3', '4', '5', '6', '7'].map((id) => `DeleteTweet:${id}`));
   });
 
   test(`${script} archive: mention filter deletes only tweets with a non-empty user_mentions`, async () => {
-    const r = await runArchiveWith(script, MENTIONS, [''], [true]);
+    const r = await runArchiveWith(script, MENTIONS, ['', ''], [true]);
     assert.deepEqual(sent(r), WITH_MENTION);
   });
 
   test(`${script} archive: mention filter leaves retweets alone`, async () => {
-    const r = await runArchiveWith(script, MENTIONS, [''], [true]);
+    const r = await runArchiveWith(script, MENTIONS, ['', ''], [true]);
     assert.ok(!sent(r).includes('DeleteTweet:14'));
   });
 
@@ -137,12 +147,12 @@ for (const script of SCRIPTS) {
       { id_str: '21', favorite_count: '99', full_text: '@a many likes', entities: { user_mentions: [{ screen_name: 'a' }] } },
       { id_str: '22', favorite_count: '0', full_text: 'RT @x: y', entities: { user_mentions: [{ screen_name: 'x' }] } },
     ];
-    const r = await runArchiveWith(script, both, ['5'], [true]);
+    const r = await runArchiveWith(script, both, ['5', ''], [true]);
     assert.deepEqual(sent(r), ['DeleteTweet:20']);
   });
 
   test(`${script} archive: dry run sends no delete requests but shows the banner and the summary`, async () => {
-    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: [''], dryRun: true });
+    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: ['', ''], dryRun: true });
     assert.deepEqual(r.calls, []);
     assert.ok(r.logs.some((l) => /DRY RUN/.test(l.text)), 'banner logged');
     assert.ok(r.logs.some((l) => /dry run, no delete requests were sent/.test(l.text)), 'stats marker logged');
@@ -150,10 +160,46 @@ for (const script of SCRIPTS) {
   });
 
   test(`${script} archive: dry run with a filter counts what would be deleted`, async () => {
-    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: ['5'], dryRun: true });
+    const r = await run(script, { archive: true, file: archiveFile(TWEETS), answers: ['5', ''], dryRun: true });
     assert.deepEqual(r.calls, []);
     // UNDER_5 has 3 tweets; stats.deleted is bumped for every would-be delete.
     assert.ok(r.logs.some((l) => /Deleted: 3 /.test(l.text)), 'final stats reports 3 would-be deletes');
+  });
+
+  test(`${script} archive: retweet-count filter deletes only tweets with fewer than N retweets`, async () => {
+    const r = await runArchiveWith(script, RTS, ['', '10']);
+    // id 84 has no retweet_count (unreadable, kept); id 85 is a retweet (left alone).
+    assert.deepEqual(sent(r), ['DeleteTweet:80', 'DeleteTweet:81']);
+  });
+
+  test(`${script} archive: retweet-count filter empty answer leaves it off`, async () => {
+    const r = await runArchiveWith(script, RTS, ['', '']);
+    assert.deepEqual(sent(r), ['80', '81', '82', '83', '84', '85'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: retweet-count filter cancel leaves it off (not abort)`, async () => {
+    const r = await runArchiveWith(script, RTS, ['', null]);
+    assert.deepEqual(sent(r), ['80', '81', '82', '83', '84', '85'].map((id) => `DeleteTweet:${id}`));
+  });
+
+  test(`${script} archive: retweet-count filter asks again on invalid input`, async () => {
+    const r = await runArchiveWith(script, RTS, ['', 'abc', '0', '10']);
+    const rtPrompts = r.prompts.filter((p) => p.includes('Retweet-count filter'));
+    assert.equal(rtPrompts.length, 3);
+    assert.match(rtPrompts[1], /abc/);
+    assert.deepEqual(sent(r), ['DeleteTweet:80', 'DeleteTweet:81']);
+  });
+
+  test(`${script} archive: like and retweet-count filters combine (AND)`, async () => {
+    const both = [
+      { id_str: '90', favorite_count: '1', retweet_count: '1', full_text: 'low both' },         // delete
+      { id_str: '91', favorite_count: '99', retweet_count: '1', full_text: 'high likes' },      // kept by like
+      { id_str: '92', favorite_count: '1', retweet_count: '99', full_text: 'high rts' },        // kept by rt
+      { id_str: '93', favorite_count: '99', retweet_count: '99', full_text: 'high both' },      // kept
+      { id_str: '94', favorite_count: '0', retweet_count: '0', full_text: 'RT @x: y' },         // retweet, left alone
+    ];
+    const r = await runArchiveWith(script, both, ['5', '10']);
+    assert.deepEqual(sent(r), ['DeleteTweet:90']);
   });
 
   test(`${script} archive: cancel at the like question skips the mention question`, async () => {
@@ -163,53 +209,53 @@ for (const script of SCRIPTS) {
   });
 
   test(`${script} archive: text contains filter deletes only tweets containing the substring (case insensitive)`, async () => {
-    const r = await runArchiveWith(script, TEXTS, ['', 'linux']);
+    const r = await runArchiveWith(script, TEXTS, ['', '', 'linux']);
     assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:32']);
   });
 
   test(`${script} archive: text excludes filter keeps tweets containing the substring (case insensitive)`, async () => {
-    const r = await runArchiveWith(script, TEXTS, ['', '', 'wedding']);
+    const r = await runArchiveWith(script, TEXTS, ['', '', '', 'wedding']);
     // id 35 is a retweet (left alone when any filter on); 33 contains wedding (kept).
     assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:31', 'DeleteTweet:32', 'DeleteTweet:34']);
   });
 
   test(`${script} archive: contains and excludes combine (AND)`, async () => {
     // Keep tweets containing 'linux' AND not containing 'is'. Only id 30 qualifies; 32 has 'is'.
-    const r = await runArchiveWith(script, TEXTS, ['', 'linux', 'is']);
+    const r = await runArchiveWith(script, TEXTS, ['', '', 'linux', 'is']);
     assert.deepEqual(sent(r), ['DeleteTweet:30']);
   });
 
   test(`${script} archive: empty text answer leaves the text filter off`, async () => {
-    const r = await runArchiveWith(script, TEXTS, ['', '  ']);
+    const r = await runArchiveWith(script, TEXTS, ['', '', '  ']);
     // Whitespace-only answer = off, so with no other filter every entry is deleted.
     assert.deepEqual(sent(r), ['30', '31', '32', '33', '34', '35'].map((id) => `DeleteTweet:${id}`));
   });
 
   test(`${script} archive: cancel at the text contains question leaves that filter off`, async () => {
     // null for the text contains prompt should mean "no filter" (not "abort the run").
-    const r = await runArchiveWith(script, TEXTS, ['', null, 'wedding']);
+    const r = await runArchiveWith(script, TEXTS, ['', '', null, 'wedding']);
     // wedding is still excluded; contains is off; retweet left alone because the excludes filter is on.
     assert.deepEqual(sent(r), ['DeleteTweet:30', 'DeleteTweet:31', 'DeleteTweet:32', 'DeleteTweet:34']);
   });
 
   test(`${script} archive: reply filter "r" deletes only replies`, async () => {
-    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'r']);
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '', 'r']);
     assert.deepEqual(sent(r), ['DeleteTweet:41', 'DeleteTweet:43']);
   });
 
   test(`${script} archive: reply filter "o" deletes only non-replies`, async () => {
-    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'o']);
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '', 'o']);
     // id 44 is a retweet, left alone when any filter is on.
     assert.deepEqual(sent(r), ['DeleteTweet:40', 'DeleteTweet:42']);
   });
 
   test(`${script} archive: reply filter long words are accepted`, async () => {
-    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'Replies']);
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '', 'Replies']);
     assert.deepEqual(sent(r), ['DeleteTweet:41', 'DeleteTweet:43']);
   });
 
   test(`${script} archive: reply filter asks again on invalid input`, async () => {
-    const r = await runArchiveWith(script, REPLIES, ['', '', '', 'maybe', 'r']);
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '', 'maybe', 'r']);
     const replyPrompts = r.prompts.filter((p) => p.includes('Reply filter'));
     assert.equal(replyPrompts.length, 2);
     assert.match(replyPrompts[1], /maybe/);
@@ -217,29 +263,29 @@ for (const script of SCRIPTS) {
   });
 
   test(`${script} archive: reply filter empty answer leaves it off`, async () => {
-    const r = await runArchiveWith(script, REPLIES, ['', '', '', '']);
+    const r = await runArchiveWith(script, REPLIES, ['', '', '', '', '']);
     assert.deepEqual(sent(r), ['40', '41', '42', '43', '44'].map((id) => `DeleteTweet:${id}`));
   });
 
   test(`${script} archive: before date filter keeps tweets dated on or after the cutoff`, async () => {
-    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2022-01-01']);
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '2022-01-01']);
     // id 54 has no date (unreadable, kept); id 55 is a retweet (left alone).
     assert.deepEqual(sent(r), ['DeleteTweet:50', 'DeleteTweet:51']);
   });
 
   test(`${script} archive: after date filter keeps tweets dated before the cutoff`, async () => {
-    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '2022-01-01']);
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '', '2022-01-01']);
     assert.deepEqual(sent(r), ['DeleteTweet:52', 'DeleteTweet:53']);
   });
 
   test(`${script} archive: date range combines before and after`, async () => {
     // Keep only tweets in [2020-01-01, 2024-01-01).
-    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2024-01-01', '2020-01-01']);
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '2024-01-01', '2020-01-01']);
     assert.deepEqual(sent(r), ['DeleteTweet:51', 'DeleteTweet:52']);
   });
 
   test(`${script} archive: date filter asks again on invalid input`, async () => {
-    const r = await runArchiveWith(script, DATED, ['', '', '', '', '2020/01/01', '2020-02-31', '2022-01-01']);
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '2020/01/01', '2020-02-31', '2022-01-01']);
     const beforePrompts = r.prompts.filter((p) => p.includes('BEFORE'));
     assert.equal(beforePrompts.length, 3);
     assert.match(beforePrompts[1], /2020\/01\/01/);
@@ -248,35 +294,35 @@ for (const script of SCRIPTS) {
   });
 
   test(`${script} archive: date filter empty answer leaves that side off`, async () => {
-    const r = await runArchiveWith(script, DATED, ['', '', '', '', '']);
+    const r = await runArchiveWith(script, DATED, ['', '', '', '', '', '']);
     assert.deepEqual(sent(r), ['50', '51', '52', '53', '54', '55'].map((id) => `DeleteTweet:${id}`));
   });
 
   // filterConfirms order after the mode confirm: [mention, link, media, quote].
   test(`${script} archive: link filter deletes only tweets with a non-empty urls list`, async () => {
-    const r = await runArchiveWith(script, CONTENT, [''], [false, true, false, false]);
+    const r = await runArchiveWith(script, CONTENT, ['', ''], [false, true, false, false]);
     // 67 is a retweet, left alone when any filter is on.
     assert.deepEqual(sent(r), ['DeleteTweet:61']);
   });
 
   test(`${script} archive: media filter accepts extended_entities or legacy entities.media`, async () => {
-    const r = await runArchiveWith(script, CONTENT, [''], [false, false, true, false]);
+    const r = await runArchiveWith(script, CONTENT, ['', ''], [false, false, true, false]);
     assert.deepEqual(sent(r), ['DeleteTweet:63', 'DeleteTweet:64']);
   });
 
   test(`${script} archive: quote filter accepts is_quote_status or quoted_status_id_str`, async () => {
-    const r = await runArchiveWith(script, CONTENT, [''], [false, false, false, true]);
+    const r = await runArchiveWith(script, CONTENT, ['', ''], [false, false, false, true]);
     assert.deepEqual(sent(r), ['DeleteTweet:65', 'DeleteTweet:66']);
   });
 
   test(`${script} archive: link, media and quote filters combine (AND)`, async () => {
     // No tweet has link AND media AND is a quote -> nothing is sent.
-    const r = await runArchiveWith(script, CONTENT, [''], [false, true, true, true]);
+    const r = await runArchiveWith(script, CONTENT, ['', ''], [false, true, true, true]);
     assert.deepEqual(sent(r), []);
   });
 
   test(`${script} archive: declining the content type filters leaves behavior unchanged`, async () => {
-    const r = await runArchiveWith(script, CONTENT, ['']);
+    const r = await runArchiveWith(script, CONTENT, ['', '']);
     // With everything off, every entry (retweet included) is deleted.
     assert.deepEqual(sent(r), ['60', '61', '62', '63', '64', '65', '66', '67'].map((id) => `DeleteTweet:${id}`));
   });
